@@ -87,7 +87,19 @@ test("same-tab writers, human edits and a lost submission reply", async t => {
   await assert.rejects(run("batch",next,{steps:[{op:"click",ref}]}), /uncertain/i);
   await run("see",next,{limit:4});
   await assert.rejects(run("eval",next,{value:"saves.push('again')"}), /uncertain/i);
-  assert.match(await run("see",next), /human/);
+  // The recovery read can span a page larger than the transport window.
+  await chrome.evaluate(target, `const long=document.createElement("p");
+    long.textContent="start"+"x".repeat(23000);document.body.prepend(long);true`);
+  const read=(offset=0)=>run("see",next,{limit:20000,offset});
+  const blocked=()=>assert.rejects(run("eval",next,{value:"saves.length"}), /uncertain/i);
+  assert.match(await read(20000), /human/);
+  await blocked();
+  assert.match(await read(), /… more: see offset=20000/);
+  await chrome.evaluate(target, 'long.textContent="other"+long.textContent.slice(5);true');
+  assert.match(await read(20000), /offset=0/);
+  await blocked();
+  assert.match(await read(), /… more: see offset=20000/);
+  assert.match(await read(20000), /human/);
   assert.equal(await run("eval",next,{value:"saves.length"}),"1");
   assert.deepEqual(await chrome.evaluate(target, "[notes.value, edits, saves]"),
     ["human", [sessions[winner], "human"], ["human"]]);

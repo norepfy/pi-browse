@@ -560,10 +560,20 @@ export async function page(cmd) {
       }
       const all = snapshot(anchor);
       const end = offset + limit;
-      const more = end < all.length ? `\n… more: ${op} offset=${end}${needle ? " (same match)" : ""}` : "";
+      let more = end < all.length ? `\n… more: ${op} offset=${end}${needle ? " (same match)" : ""}` : "";
+      let complete = offset === 0 && !more;
+      if (!more && cmd.recoveryPrefix && op === "see" && !needle && !cmd.prose && offset > 0) {
+        if (offset < all.length && crypto.subtle) {
+          const prefix = new Uint16Array(offset);
+          for (let i=0;i<offset;i++) prefix[i]=all.charCodeAt(i);
+          const digest = await crypto.subtle.digest("SHA-256",prefix);
+          const hash = Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("");
+          complete = hash === cmd.recoveryPrefix && samePage();
+        }
+        if (!complete) more = "\n… more: see offset=0 (page changed or prefix unverified)";
+      }
       const slice = all.slice(offset,end) + more || (all ? "(end)" : needle ? "(no match)" : "(empty)");
       const stopped = restriction();
-      const complete = offset === 0 && !more;
       // A marker alone cannot authorize anything. Require a complete explicit
       // inspection of a newly rendered row of that same table, once.
       if (pager && op === "rows") {

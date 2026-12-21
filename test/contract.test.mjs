@@ -133,6 +133,29 @@ test("lost single actions share the tab gate with batches, not their progress sl
   assert.equal(await record.single("12",cmd,send),"ok");
 });
 
+test("recovery requires consecutive slices on the same handle and rejects late responses",async()=>{
+  const {journal}=await import("../src/index.ts");
+  const {MissingReply}=await import("../native/client.mjs");
+  const {createHash}=await import("node:crypto");
+  const record=journal();
+  const cmd={op:"click",session:"s",tab:"7-aa",ref:"r1"};
+  await assert.rejects(record.single("7",cmd,async()=>{throw new MissingReply(Error("lost"));}));
+  const see=(offset,tab=cmd.tab)=>({session:"s",op:"see",tab,offset,limit:2});
+  record.inspect("7",see(0))("ab\n… more: see offset=2");
+  for(const args of [see(2,"7-bb"),see(1),see(4)]) assert.equal(record.inspect("7",args),undefined);
+  const late=record.inspect("7",see(2));
+  record.inspect("7",see(0))("cd\n… more: see offset=2");
+  late("previous end");
+  assert.throws(()=>record.check("7"),/uncertain/);
+  const next=see(2);
+  record.inspect("7",next)("ef\n… more: see offset=4");
+  const end=see(4);
+  const finish=record.inspect("7",end);
+  assert.equal(end.recoveryPrefix,createHash("sha256").update("cdef","utf16le").digest("hex"));
+  finish("g");
+  record.check("7");
+});
+
 test("lost automatic readback preserves the acknowledged click and still prevents replay",async()=>{
   const {journal}=await import("../src/index.ts");
   const {MissingReply}=await import("../native/client.mjs");

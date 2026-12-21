@@ -3,6 +3,7 @@ import { Type } from "typebox";
 import { constants, existsSync, openSync, closeSync, fstatSync, readSync, lstatSync } from "node:fs";
 import { join, basename } from "node:path";
 import { homedir } from "node:os";
+import { createHash, type Hash } from "node:crypto";
 import { operations, validate, type Command } from "../chrome/protocol.js";
 import { MissingReply, request } from "../native/client.mjs";
 
@@ -42,13 +43,15 @@ export function staged(name: string, root = join(homedir(), ".local/share/pi-bro
 // Only retain positional outcomes, never arguments, form values or Chrome data.
 // The old handle remains usable for progress even when Chrome has disconnected.
 export function journal() {
-  type Progress = { scope:string; entries:string[]; phase:"running"|"uncertain"|"done" };
+  type Cursor = {tab:string; next:number; hash:Hash};
+  type Progress = { scope:string; entries:string[]; phase:"running"|"uncertain"|"done"; cursor?:Cursor };
   const history = new Map<string, Progress>();
   // Single actions share the batch gate, not the retained progress slots.
   const pending = new Map<string, Progress>();
   function finish(item: Progress) {
     if (pending.get(item.scope) !== item) return;
     pending.delete(item.scope);
+    delete item.cursor;
     item.phase = "done";
   }
   function check(scope: string) {
@@ -62,12 +65,26 @@ export function journal() {
     check,
     // Bind the read before sending it. A stale or overlapping see must never
     // reconcile an action which was still running (or hadn't even started).
-    inspect(scope: string) {
+    inspect(scope: string, cmd?:Command) {
       const item = pending.get(scope);
       if (item?.phase !== "uncertain") return;
+      const prior = item.cursor;
+      const {offset=0,limit=0,tab=""} = cmd ?? {};
+      if (offset) {
+        if (!cmd || prior?.next !== offset || prior.tab !== tab) return;
+        cmd.recoveryPrefix = prior.hash.copy().digest("hex");
+      }
       return (snapshot:string) => {
-        if (!/(^|\n)STOP:/.test(snapshot) && !snapshot.includes("… more:") && snapshot.trim())
-          finish(item);
+        if (pending.get(scope) !== item || item.cursor !== prior ||
+            /(^|\n)STOP:/.test(snapshot) || !snapshot.trim()) return;
+        // Track contiguous reads, never page text. The final slice must
+        // still have the exact UTF-16 prefix seen on preceding requests.
+        if (!snapshot.includes("… more:")) return finish(item);
+        const next = offset + limit;
+        if (limit && snapshot.slice(limit).startsWith("\n… more: see offset=" + next)) {
+          const hash = offset && prior ? prior.hash : createHash("sha256");
+          item.cursor = {tab,next,hash:hash.update(snapshot.slice(0,limit),"utf16le")};
+        } else delete item.cursor;
       };
     },
     async single(scope: string, cmd: Command, send: (cmd: Command) => Promise<unknown>) {
@@ -252,8 +269,8 @@ export default function browse(pi: ExtensionAPI) {
       const write = validate(cmd) === "write" || op === "close";
       if (write) journals.set(session,actions);
       if (op === "upload") cmd.file = staged(cmd.value!);
-      const reconcile = op === "see" && !cmd.prose && !args.match && !args.offset && /^\d+-/.test(args.tab ?? "")
-        ? actions.inspect(scope) : undefined;
+      const reconcile = op === "see" && !cmd.prose && !args.match && /^\d+-/.test(args.tab ?? "")
+        ? actions.inspect(scope,cmd) : undefined;
       const text = await (write ? actions.single(scope,cmd,transport) : send(cmd));
       if (typeof text !== "string") throw Error("Invalid Chrome reply; check state before retrying.");
       if (op === "wait" && args.value && text === "Text found.")

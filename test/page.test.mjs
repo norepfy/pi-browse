@@ -446,6 +446,26 @@ inPage("distinguish site search from a table filter and reject a changed scope",
   check((await run("fill",{ref,value:"item"})).error && input.value==="");
 });
 
+inPage("scroll crosses a lazy boundary once, after startup layout, and reads the traversed text",async()=>{
+  document.body.innerHTML='<div style="height:110vh">initial</div>';
+  setTimeout(()=>{
+    document.body.insertAdjacentHTML("beforeend",'<section>waiting</section><div style="height:400vh"></div>');
+    const row=document.querySelector("section");
+    new IntersectionObserver(entries=>{
+      if(entries.some(e=>e.isIntersecting)) setTimeout(()=>{row.textContent="loaded item"},220);
+    }).observe(row);
+  },180);
+  const result=await run("scroll",{value:String(Math.floor(innerHeight*2))});
+  check(result.text.includes("loaded item") && scrollY===Math.floor(innerHeight*2),result.text);
+});
+
+inPage("manual movement cancels a pending scroll before dispatch",async()=>{
+  document.body.innerHTML='<div style="height:115vh">loading</div>';
+  setTimeout(()=>scrollTo(0,15),55);
+  const result=await run("scroll",{value:"900"});
+  check(result.error?.includes("target changed") && scrollY===15,JSON.stringify(result));
+});
+
 inPage("scroll observes lazy viewport text but excludes unrelated content, controls, drafts and hidden elements",async()=>{
   document.body.innerHTML='<div style="height:150vh">above</div><section><em>loading</em><input value="private"><textarea>unsent</textarea><div contenteditable>draft</div><p hidden>invisible</p></section><footer style="margin-top:200vh">below</footer>';
   window.addEventListener("scroll",()=>setTimeout(()=>{document.querySelector("em").textContent="recent record";},70),{once:true});

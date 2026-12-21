@@ -41,6 +41,27 @@ test("a hung screenshot is bounded and detached; a late result cannot replace th
   assert.equal(detached,2);
 });
 
+test("background scroll restores focus and detaches without replay even on failure",async()=>{
+  for (const fault of ["none","paint","scroll","restore"]) {
+    const calls=[];
+    const event={addListener(){}};
+    const debug=debugging({onDetach:event,onEvent:event,attach:async()=>{},detach:async()=>calls.push("detach"),
+      sendCommand:async(_,method,args)=>{
+        const step=method==="Emulation.setFocusEmulationEnabled" ? args.enabled?"focus":"restore":method;
+        calls.push(step);
+        if (step===fault || (fault==="paint" && step==="Page.startScreencast")) throw Error("lost");
+      }});
+    const run=debug.run(1,"owner","https://example.org",{op:"scroll",value:"100"},async()=>{},async()=>{
+      calls.push("scroll");
+      if(fault==="scroll") throw Error("lost");
+      return "done";
+    });
+    if(fault==="none") assert.equal(await run,"done");
+    else await assert.rejects(run,/lost|restore failed/);
+    assert.deepEqual(calls,["focus","Page.startScreencast",...fault==="paint"?[]:["scroll"],"restore","detach"]);
+  }
+});
+
 test("hidden shot keeps painting only during capture, including when a trace already owns the debugger", async()=>{
   for (const fault of ["none","start","capture","stop","navigation"]) {
     const calls=[];

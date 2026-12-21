@@ -1,4 +1,4 @@
-/** @typedef {"armClick"|"confirm"|"verifyUpload"} InputPhase */
+/** @typedef {"armClick"|"confirm"|"verifyUpload"|"scrollReady"} InputPhase */
 
 // Shared by the Pi schema and service worker. Keep Chrome and Node APIs out
 // of this module: the isolated page receives only validated commands.

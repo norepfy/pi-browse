@@ -313,6 +313,7 @@ export async function page(cmd) {
     if (op === "close" || op === "eval") return {text:"No visible verification prompt."};
     const waitingControl = op === "wait" && value === "control";
     let checked = false, controlFound = false, newRow = false;
+    let viewportTop = 0;
     const pager = state.pager?.session === session && state.pager.ref === cmd.checkRef ? state.pager : undefined;
     /** @param {Control} [anchor] @param {HTMLElement} [paragraph] @returns {string} */
     function snapshot(anchor, paragraph) {
@@ -418,7 +419,7 @@ export async function page(cmd) {
               if (!node.data.trim()) { line += " "; continue; }
               viewport.selectNodeContents(node);
               const r = viewport.getBoundingClientRect();
-              if (!r.width || !r.height || r.bottom <= 0 || r.top >= innerHeight || r.left >= innerWidth || r.right <= 0) continue;
+              if (!r.width || !r.height || r.bottom <= viewportTop || r.top >= innerHeight || r.left >= innerWidth || r.right <= 0) continue;
             }
             line += node.data;
           }
@@ -607,16 +608,31 @@ export async function page(cmd) {
       }
       scroller ??= (anchor?.ownerDocument ?? document).scrollingElement;
       if (!scroller) return {error:"No scroll target."};
+      if (cmd.phase === "scrollReady") return {text:document.hidden ? "hidden" : "visible"};
       const before = scroller.scrollTop;
-      scroller.scrollBy({top:dy,behavior:"instant"});
+      const animate = !anchor && !document.hidden;
+      if (animate) {
+        // A complete document can still be a short loading shell. Wait for
+        // room before dispatching once; never fight manual scrolling.
+        const deadline = performance.now() + 2600;
+        while (dy > 0 && scroller.scrollHeight - scroller.clientHeight - before < Math.min(dy,innerHeight) &&
+            performance.now() < deadline) {
+          await sleep(120);
+          if (!samePage() || document.hidden || scroller !== document.scrollingElement || scroller.scrollTop !== before)
+            return {error:"Scroll target changed. Use see."};
+          if (restriction()) return {error:halt};
+        }
+      }
+      // One native animation crosses intermediate lazy-load sentinels.
+      scroller.scrollBy({top:dy,behavior:animate ? "smooth" : "instant"});
+      if (animate) await sleep(1450);
+      const moved = scroller.scrollTop-before;
       const visibility = scroller.ownerDocument.hidden ? " Hidden tab; lazy loading may need activate(tab)." : "";
-      const receipt = "Scrolled " + (scroller.scrollTop-before) + "px; verify loaded content." + visibility;
-      if (anchor || visibility) return {text:receipt};
-      // Give lazy content a chance to paint. Never replay the scroll or
-      // promote this prose preview into a control inspection.
-      await sleep(450);
-      if (!samePage() || document.hidden) return {text:receipt};
+      const receipt = "Scrolled " + moved + "px; verify loaded content." + visibility;
+      if (!animate || visibility || !samePage()) return {text:receipt};
       if (restriction()) return {text:receipt + "\n" + halt};
+      // Include newly crossed rows even if the final viewport overshot them.
+      viewportTop = Math.min(0,innerHeight-moved);
       const excerpt = snapshot().slice(0,Math.min(cmd.limit ?? 1000,20000));
       return {text:excerpt ? receipt + "\n" + excerpt : receipt};
     }

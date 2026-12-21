@@ -129,6 +129,19 @@ export function debugging(api, timeoutMs) {
     }
     let emulating = false, painting = false, failed = false;
     const emulate = "Emulation.setFocusEmulationEnabled";
+    async function focus() {
+      await check();
+      emulating = true;
+      await bounded(api.sendCommand(target,emulate,{enabled:true}), "Background focus");
+    }
+    // Keep hidden pages painting, without consuming or forwarding any frames.
+    async function startPainting() {
+      await check();
+      painting = true;
+      await bounded(api.sendCommand(target,"Page.startScreencast",{
+        format:"jpeg",quality:1,maxWidth:2,maxHeight:2,everyNthFrame:1_000_000
+      }), "Compositor setup");
+    }
     try {
       if (op === "trace") {
         await check();
@@ -193,6 +206,15 @@ export function debugging(api, timeoutMs) {
         await check();
         return await locate("confirm");
       }
+      if (op === "scroll") {
+        if (previous) throw Error("Cannot wake a traced tab.");
+        await focus();
+        await startPainting();
+        await check();
+        const result = await locate();
+        await check();
+        return result; // One-shot connection; finally restores focus and detaches.
+      }
       if (op === "shot") {
         const targetView = await bounded(locate(), "Screenshot target");
         const {hidden,width,height,dpr,x=0,y=0} = JSON.parse(targetView);
@@ -203,16 +225,7 @@ export function debugging(api, timeoutMs) {
             throw Error("Unsupported screenshot dimensions. Use a viewport shot.");
           clip = {x,y,width,height,scale:1/Math.max(1,dpr)};
         }
-        // Cold hidden tabs may not paint a compositor frame. Keep the
-        // compositor running for one capture without focusing the page.
-        // No stream frames are requested for consumption, stored or forwarded.
-        if (hidden) {
-          await check();
-          painting = true;
-          await bounded(api.sendCommand(target,"Page.startScreencast",{
-            format:"jpeg",quality:1,maxWidth:2,maxHeight:2,everyNthFrame:1_000_000
-          }), "Screenshot setup");
-        }
+        if (hidden) await startPainting();
         const shot = /** @type {{data?:string}} */ (await bounded(send("Page.captureScreenshot",
           {format:"jpeg",quality:75,fromSurface:true,captureBeyondViewport:value === "full",clip}), "Screenshot", 15_000));
         if (painting) {
@@ -235,9 +248,7 @@ export function debugging(api, timeoutMs) {
       if (point.hidden && (op === "click" || op === "drag")) {
         // Focus/visibility handlers can change the form or replace the target.
         // Check before emulation, then resolve the original ref again afterwards.
-        await check();
-        emulating = true;
-        await bounded(api.sendCommand(target,emulate,{enabled:true}), "Background focus");
+        await focus();
         point = JSON.parse(await locate());
         if (point.hidden) throw Error("Background target still hidden. No click sent.");
       }

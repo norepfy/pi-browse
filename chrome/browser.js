@@ -372,7 +372,11 @@ export function createBrowser(api) {
       // Keep traffic available after uncertain dispatch. Only a fresh inspection
       // may re-enable actions; no automatic replay after lost acknowledgements.
       if (write) h.needsCheck = cmd.ref ?? "page";
-      const text = kind === "debug" || cmd.trusted || cmd.op === "hover" || cmd.op === "drag" || cmd.op === "eval"
+      // Only the opener may wake a background page for a whole-page scroll.
+      // Never change visibility for existing tabs, nested controls or traces.
+      const wake = cmd.op === "scroll" && cmd.ref === undefined && opened.get(id) === session &&
+        debug && !debug.owner(id) && await inject("scrollReady") === "hidden";
+      const text = wake || kind === "debug" || cmd.trusted || cmd.op === "hover" || cmd.op === "drag" || cmd.op === "eval"
         ? await debug.run(id,tab,url,cmd,verify,inject)
         : await inject();
       if (write) {

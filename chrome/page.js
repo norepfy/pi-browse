@@ -11,7 +11,7 @@ export async function page(cmd) {
   /** @typedef {HTMLElement & Partial<Pick<HTMLInputElement, "value"|"name"|"type"|"form"|"labels"|"alt"|"placeholder"|"checked"|"indeterminate"|"readOnly"|"required"|"validity"|"validationMessage"|"autocomplete">> & {href?:string}} Control
    * @typedef {{key:string, root:Document|ShadowRoot, owner:HTMLFormElement|null, draft:string|boolean|undefined, ref:string, region:Element|null, regionKey:string, published:boolean, recheck?:boolean, trustedEdit?:{seen:boolean,signal:AbortSignal}, partial?:{line:string, end:number}, fields:Control[]}} Entry
    * @typedef {{session:string,ref:string,nav:WeakRef<HTMLElement>,table:WeakRef<HTMLTableElement>,rows:WeakSet<Element>,number:string,next:string}} Pager
-   * @typedef {{next:number, views:Map<string, WeakMap<Element, Entry>>, pager?:Pager, upload?:{node:WeakRef<HTMLInputElement>,session:string,ref:string,changes:number,signal:AbortSignal}, click?:{session:string,ref:string,count:number,controller:AbortController}}} State */
+   * @typedef {{next:number, views:Map<string, WeakMap<Element, Entry>>, pager?:Pager, upload?:{ticket:string,node:WeakRef<HTMLInputElement>,session:string,ref:string,changes:number,signal:AbortSignal}, click?:{session:string,ref:string,count:number,controller:AbortController}}} State */
   try {
     const { op, ref, session, value, match = "", offset = 0, limit = 4000 } = cmd;
     const samePage = () => cmd.expectedUrl === undefined || location.href === cmd.expectedUrl;
@@ -544,7 +544,7 @@ export async function page(cmd) {
           receipt.node.deref() !== el || receipt.changes !== 1 || el.files?.length !== 1 || el.files[0].name !== value)
         return {error:"Trusted selection unconfirmed. Check the page; do not repeat."};
       entry.draft = draft(el);
-      return afterInput("Trusted file selection observed; server upload not confirmed.");
+      return afterInput("Trusted file selection observed; server upload not confirmed. Use within 10 min and before host exit.");
     }
     const needsEdit = value === "" || (is(el,"input") && el.type === "email");
     if (confirm) {
@@ -578,7 +578,12 @@ export async function page(cmd) {
           node = root.host;
         }
       }
-      return {text:JSON.stringify({hidden:document.hidden,x:r.left+scrollX,y:r.top+scrollY,
+      // Fractional desktop scaling may shift a centered control by a
+      // subpixel when Chrome captures it. Bind both reads and the clip to
+      // the same device pixel; size, scroll and DPR must still match exactly.
+      /** @param {number} n */
+      const pixel = n => Math.round(n*devicePixelRatio)/devicePixelRatio;
+      return {text:JSON.stringify({hidden:document.hidden,x:pixel(r.left+scrollX),y:pixel(r.top+scrollY),
         width:r.width,height:r.height,dpr:devicePixelRatio,scrollX,scrollY})};
     }
     if (entry.recheck) return {error:"Already dispatched. Inspect with see or rows before acting again; do not repeat a submission."};
@@ -613,10 +618,11 @@ export async function page(cmd) {
               receipt.node.deref() !== el || receipt.changes) return {error:"Upload target changed. Use see."};
           return {text:"Ready."};
         }
-        const receipt = state.upload = {node:new WeakRef(el),session,ref,changes:0,signal:AbortSignal.timeout(10_000)};
+        const ticket = crypto.getRandomValues(new Uint32Array(4)).join("-");
+        const receipt = state.upload = {ticket,node:new WeakRef(el),session,ref,changes:0,signal:AbortSignal.timeout(10_000)};
         el.addEventListener("change",event=>{ if (event.isTrusted) receipt.changes++; },
           {capture:true,signal:receipt.signal});
-        return {text:"Bound."};
+        return {text:ticket};
       }
       if (typeof cmd.file !== "string") return {error:"Need staged bytes."};
       const transfer = new DataTransfer();

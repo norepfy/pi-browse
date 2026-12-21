@@ -108,6 +108,7 @@ test("a crop never falls back to the viewport or returns pixels after target dri
     onDetach:event,onEvent:event,attach:async()=>{},detach:async()=>{},
     sendCommand:async (_,method,args)=>{
       assert.equal(method,"Page.captureScreenshot");
+      assert.equal(args.captureBeyondViewport,false);
       assert.deepEqual(args.clip,{x:30,y:810,width:80,height:40,scale:0.5});
       shots++;
       return {data:"discard"};
@@ -177,7 +178,12 @@ test("trusted file selection fails closed on missing permission, wrong world, re
         calls.push(method);
         if(method==="Runtime.enable") for (const emit of contexts) emit(source,"Runtime.executionContextCreated",
           {context:{uniqueId:"world",origin:"chrome-extension://"+(fault==="foreign"?"other":"test"),auxData:{type:"isolated"}}});
-        if(method==="Runtime.evaluate")return {result:{subtype:"node",objectId:"file-input"}};
+        if(method==="Runtime.enable" && fault==="lost") for (const emit of contexts)
+          emit(source,"Runtime.executionContextCreated",{context:{uniqueId:"old",origin:"chrome-extension://test",auxData:{type:"isolated"}}});
+        if(method==="Runtime.evaluate"){
+          assert.match(params.expression,/ticket===("ok")/);
+          return params.uniqueContextId==="old" ? {result:{subtype:"null"}} : {result:{subtype:"node",objectId:"file-input"}};
+        }
         if(method==="DOM.setFileInputFiles"){
           assert.equal(params.objectId,"file-input");
           throw Error("sensitive native /path/to/file");
@@ -188,7 +194,7 @@ test("trusted file selection fails closed on missing permission, wrong world, re
     await assert.rejects(debug.run(1,"owner","https://example.test",cmd,async()=>{},async phase=>{
       if(fault==="replacement"&&phase==="verifyUpload") throw Error("changed");
       return "ok";
-    }),/does not allow|unique upload|changed|unconfirmed/);
+    }),/does not allow|target unavailable|changed|unconfirmed/);
     assert.equal(calls.filter(m=>m==="DOM.setFileInputFiles").length,fault==="lost"?1:0);
     if(fault==="permission")assert.deepEqual(calls,[]);
   }

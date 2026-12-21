@@ -375,7 +375,14 @@ inPage("crop rejects partial cover outside the center and overlays above a shado
   const ref=refOf(await see(),"Detail");
   check((await run("shot",{ref})).error?.includes("Covered"));
   document.body.lastElementChild.remove();
-  check(JSON.parse((await run("shot",{ref})).text).width===200);
+  const shot = async () => (await run("shot",{ref})).text;
+  const original = await shot();
+  check(JSON.parse(original).width===200);
+  const button=shadow.querySelector("button");
+  button.style.left="10.2px";
+  check(await shot()===original);
+  button.style.left="11px";
+  check(await shot()!==original);
 });
 
 inPage("scroll crosses shadow hosts inside an iframe without moving outer containers or pages", async () => {
@@ -520,7 +527,7 @@ inPage("trusted upload never follows a replacement, overwrites a selection or ac
     document.body.innerHTML='<input type=file id=staged>';
     const el=document.querySelector("input");
     const args={ref:refOf(await see(),"staged"),value:"item.txt",trusted:true};
-    check((await run("upload",args)).text==="Bound.");
+    check(/^\d+(-\d+){3}$/.test((await run("upload",args)).text));
     if(fault==="clone") el.replaceWith(el.cloneNode(true));
     if(fault==="disabled") el.disabled=true;
     if(fault==="challenge") document.body.insertAdjacentHTML("beforeend","<h1>Access denied</h1>");

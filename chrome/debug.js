@@ -116,7 +116,7 @@ export function debugging(api, timeoutMs) {
       if (op === "upload") {
         // Resolve the exact previously inspected node in our isolated world.
         // Never target a selector, the active field, or a page-provided object.
-        await locate();
+        const ticket = await locate();
         /** @type {string[]} */
         const worlds = [];
         /** @type {Parameters<typeof api.onEvent.addListener>[0]} */
@@ -129,14 +129,21 @@ export function debugging(api, timeoutMs) {
         api.onEvent.addListener(onContext);
         try { await send("Runtime.enable",{}); }
         finally { api.onEvent.removeListener(onContext); }
-        if (worlds.length !== 1) throw Error("No unique upload context. No file selected.");
-        const {result} = /** @type {{result?:{objectId?:string,subtype?:string}}} */ (await send("Runtime.evaluate",{
-          uniqueContextId:worlds[0], expression:"document[Symbol.for('pi-browse')]?.upload?.node.deref()"
-        }));
-        if (result?.subtype !== "node" || !result.objectId) throw Error("Upload target unavailable.");
+        // A reload can leave several worlds with our origin in one tab.
+        // Only the isolated injection above knows this single-use ticket.
+        let objectId;
+        for (const uniqueContextId of worlds) {
+          const {result} = /** @type {{result?:{objectId?:string,subtype?:string}}} */ (await send("Runtime.evaluate",{
+            uniqueContextId, expression:`(u=>u?.ticket===${JSON.stringify(ticket)} ? u.node.deref() : null)(document[Symbol.for("pi-browse")]?.upload)`
+          }));
+          if (result?.subtype !== "node" || !result.objectId) continue;
+          if (objectId) throw Error("No unique upload context. No file selected.");
+          objectId = result.objectId;
+        }
+        if (!objectId) throw Error("Upload target unavailable. No file selected.");
         await locate("verifyUpload");
         await check();
-        await api.sendCommand(target,"DOM.setFileInputFiles",{objectId:result.objectId,files:[cmd.file]})
+        await api.sendCommand(target,"DOM.setFileInputFiles",{objectId,files:[cmd.file]})
           .catch(()=>{ throw Error("Trusted selection unconfirmed. Inspect before continuing; do not repeat."); });
         await check();
         return await locate("confirm");
@@ -162,7 +169,7 @@ export function debugging(api, timeoutMs) {
           }), "Screenshot setup");
         }
         const shot = /** @type {{data?:string}} */ (await bounded(send("Page.captureScreenshot",
-          {format:"jpeg",quality:75,fromSurface:true,captureBeyondViewport:!!clip,clip}), "Screenshot", 15_000));
+          {format:"jpeg",quality:75,fromSurface:true,captureBeyondViewport:value === "full",clip}), "Screenshot", 15_000));
         if (painting) {
           await check();
           await bounded(api.sendCommand(target,"Page.stopScreencast",{}), "Screenshot cleanup")

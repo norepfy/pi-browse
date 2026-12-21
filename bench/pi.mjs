@@ -36,22 +36,38 @@ export function startPi(env, entry, options) {
     "--no-extensions", "-e", "builtin:codemode", "-e", entry,
     "--tools", "+codemode,-edit,-write,-bash", "--model", model, "--thinking", thinking,
   ], { cwd: env.HOME, env: { ...credentials, ...env }, stdio: ["pipe", "pipe", "inherit"] });
-  const closed = new Promise(resolve => pi.once("close", resolve));
+  // Descendants can hold stdout open after Pi exits. Don't wait for pipe EOF.
+  const exited = new Promise(resolve => {
+    pi.once("exit", resolve);
+    pi.once("error", () => resolve(-1));
+  });
   pi.stdin.on("error", () => {});
   const stream = events(pi.stdout);
 
+  function forceStop() {
+    pi.kill("SIGKILL");
+    pi.stdin.destroy();
+    pi.stdout.destroy(); // unblock stream.next() even if kill was a no-op
+  }
+
   async function rpc(type, fields, onEvent) {
-    let expired = false, forced;
-    const timer = setTimeout(() => {
-      expired = true;
+    let reason, forced;
+    function abort(why) {
+      if (reason) return;
+      reason = why;
       pi.stdin.write('{"type":"abort"}\n');
-      forced = setTimeout(() => pi.kill("SIGKILL"), 5000);
-    }, type === "prompt" ? timeout * 1000 : 30000);
+      forced = setTimeout(forceStop, 5000);
+    }
+    const timer = setTimeout(() => abort("timeout"), type === "prompt" ? timeout * 1000 : 30000);
     try {
       pi.stdin.write(JSON.stringify({ type, ...fields }) + "\n");
       for (;;) {
         const { value: e } = await stream.next();
-        onEvent?.(e);
+        onEvent?.(e, abort);
+        if (reason) {
+          if (e.type === "agent_settled") break;
+          continue;
+        }
         if (e.type === "extension_error") throw Error(e.error);
         if (e.type === "response" && e.command === type) {
           if (!e.success) throw Error(e.error);
@@ -59,14 +75,17 @@ export function startPi(env, entry, options) {
           if (e.data?.disposition === "handled") throw Error("Prompt consumed");
         }
         if (e.type === "agent_settled") {
-          if (expired || e.aborted) throw Error(expired ? "timeout" : "aborted");
+          if (e.aborted) throw Error("aborted");
           return;
         }
       }
+    } catch (err) {
+      if (!reason) throw err;
     } finally {
       clearTimeout(timer);
       clearTimeout(forced);
     }
+    throw Error(reason);
   }
 
   async function ready() {
@@ -93,12 +112,14 @@ export function startPi(env, entry, options) {
     return { model, thinking: state.thinkingLevel, codemode };
   }
 
-  async function prompt(message) {
+  async function prompt(message, tokenLimit) {
     const usage = meter();
     let failure;
     try {
-      await rpc("prompt", { message }, e => {
+      await rpc("prompt", { message }, (e, abort) => {
         usage.event(e);
+        if (tokenLimit > 0 && e.type === "turn_end" && e.message?.stopReason === "toolUse" &&
+            usage.result().tokens >= tokenLimit) abort("token cutoff");
         if (e.type === "message_end" && e.message.errorMessage) console.error(e.message.errorMessage);
       });
     } catch (err) {
@@ -106,6 +127,7 @@ export function startPi(env, entry, options) {
     }
     const result = usage.result();
     if (failure) result.complete = false;
+    if (!result.tokens) result.tokens = null;
     const last = result.calls.findLast(c => c.kind === "assistant");
     if (last?.stop !== "stop") failure ??= last?.stop || "no response";
     return { ...result, failure };
@@ -113,9 +135,15 @@ export function startPi(env, entry, options) {
 
   async function close() {
     pi.stdin.end();
-    const timer = setTimeout(() => pi.kill("SIGKILL"), 5000);
-    const code = await closed;
+    pi.stdout.resume();
+    let timer;
+    const deadline = new Promise(resolve => {
+      timer = setTimeout(() => { forceStop(); resolve(-1); }, 5000);
+    });
+    const code = await Promise.race([exited, deadline]);
     clearTimeout(timer);
+    pi.stdin.destroy();
+    pi.stdout.destroy();
     if (code !== 0) console.error("Pi shutdown:", code);
     return code;
   }

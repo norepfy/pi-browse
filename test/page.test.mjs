@@ -402,6 +402,15 @@ inPage("distinguish site search from a table filter and reject a changed scope",
   check((await run("fill",{ref,value:"item"})).error && input.value==="");
 });
 
+inPage("scroll observes lazy viewport text but excludes unrelated content, controls, drafts and hidden elements",async()=>{
+  document.body.innerHTML='<div style="height:150vh">above</div><section><em>loading</em><input value="private"><textarea>unsent</textarea><div contenteditable>draft</div><p hidden>invisible</p></section><footer style="margin-top:200vh">below</footer>';
+  window.addEventListener("scroll",()=>setTimeout(()=>{document.querySelector("em").textContent="recent record";},70),{once:true});
+  const result=await run("scroll",{value:String(Math.floor(innerHeight*1.5))});
+  check(result.text.includes("recent record"),result.text);
+  check(!/above|below|draft|private|unsent|invisible|loading|\[r\d+\]/.test(result.text),result.text);
+  check(!(await run("fill",{ref:"r1",value:"x"})).text);
+});
+
 inPage("page scroll needs no arbitrary control; invalid refs do not fall back to page scroll",async()=>{
   document.body.style.height="5000px";
   const reply=await run("scroll",{value:"300"});

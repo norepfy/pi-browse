@@ -316,7 +316,8 @@ export async function page(cmd) {
     const pager = state.pager?.session === session && state.pager.ref === cmd.checkRef ? state.pager : undefined;
     /** @param {Control} [anchor] */
     function snapshot(anchor) {
-      const prose = op === "see" && cmd.prose;
+      const viewport = op === "scroll" ? document.createRange() : undefined;
+      const prose = !!viewport || (op === "see" && cmd.prose);
       const reading = !prose && (op === "see" || op === "rows" || op === "near");
       /** @type {string[]} */
       const lines = [], feedback = [];
@@ -339,6 +340,7 @@ export async function page(cmd) {
       /** @param {Control} el */
       function walk(el, inRecord = false) {
         if (controlFound || el.matches("script,style,noscript,template")) return;
+        if (viewport && el.matches("iframe,frame,[contenteditable]")) return;
         if (defer && el.ownerDocument === document && el.matches("header,nav,[role=banner],[role=navigation]") &&
             !el.contains(main) && !el.closest("main,[role=main],article,section,form,dialog")) {
           navigation.push(el);
@@ -397,7 +399,7 @@ export async function page(cmd) {
           }
           if (el.matches("input,textarea,select") || (!el.shadowRoot && !el.querySelector(controls) && !is(el,"iframe"))) return;
         } else if (block) flush();
-        if (include && (reading || prose) && el.matches("h1,h2,h3,h4,h5,h6,[role=heading]")) line += "# ";
+        if (include && !viewport && (reading || prose) && el.matches("h1,h2,h3,h4,h5,h6,[role=heading]")) line += "# ";
         const closed = is(el,"details") && !el.open;
         if (is(el,"iframe")) {
           const body = el.contentDocument?.body;
@@ -408,7 +410,15 @@ export async function page(cmd) {
           : (el.shadowRoot ?? el).childNodes;
         for (const node of children) {
           if (closed && !(html(node) && node.localName === "summary")) continue;
-          if (include && !waitingControl && isText(node)) line += node.data;
+          if (include && !waitingControl && isText(node)) {
+            if (viewport) {
+              if (!node.data.trim()) { line += " "; continue; }
+              viewport.selectNodeContents(node);
+              const r = viewport.getBoundingClientRect();
+              if (!r.width || !r.height || r.bottom <= 0 || r.top >= innerHeight || r.left >= innerWidth || r.right <= 0) continue;
+            }
+            line += node.data;
+          }
           else if (html(node)) walk(node, inRecord);
         }
         if (block) flush();
@@ -447,7 +457,7 @@ export async function page(cmd) {
         for (const el of navigation) walk(el);
       }
       flush();
-      if (prose && needle) {
+      if (cmd.prose && needle) {
         // Search rendered prose before paging. Bound the context on both sides:
         // a single code block may be longer than the entire transport window.
         const text = feedback.concat(lines).join("\n");
@@ -555,7 +565,7 @@ export async function page(cmd) {
     }
 
     /** @param {Element} [anchor] */
-    function scroll(anchor) {
+    async function scroll(anchor) {
       const dy = Number(value);
       if (!Number.isInteger(dy) || !dy || Math.abs(dy)>10000) return {error:"Use ±1..10000 pixels."};
       let scroller = anchor ?? null;
@@ -573,7 +583,15 @@ export async function page(cmd) {
       const before = scroller.scrollTop;
       scroller.scrollBy({top:dy,behavior:"instant"});
       const visibility = scroller.ownerDocument.hidden ? " Hidden tab; lazy loading may need activate(tab)." : "";
-      return {text:"Scrolled " + (scroller.scrollTop-before) + "px; verify loaded content." + visibility};
+      const receipt = "Scrolled " + (scroller.scrollTop-before) + "px; verify loaded content." + visibility;
+      if (anchor || visibility) return {text:receipt};
+      // Give lazy content a chance to paint. Never replay the scroll or
+      // promote this prose preview into a control inspection.
+      await sleep(450);
+      if (!samePage() || document.hidden) return {text:receipt};
+      if (restriction()) return {text:receipt + "\n" + halt};
+      const excerpt = snapshot().slice(0,Math.min(cmd.limit ?? 1000,20000));
+      return {text:excerpt ? receipt + "\n" + excerpt : receipt};
     }
     if (op === "scroll" && ref === undefined) return scroll();
 

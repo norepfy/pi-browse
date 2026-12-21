@@ -225,6 +225,11 @@ test("preview follows only acknowledged clicks or same-origin opens; read failur
   assert.equal(readback,"Trusted click observed; effect unknown.\nInvoice pending");
   await run(open,"3-b https://login.test/","bad",["open"]);
   assert.match(await run(open,"3-b https://origin.test/path","Title",["open","see"]),/Title/);
+  const selected = await observe({...open,limit:2100},async next=>{
+    if(next.op==="open")return "3-b https://origin.test/path";
+    return "limit=" + next.limit;
+  });
+  assert.match(selected,/limit=2100/);
   let count=0;
   await assert.rejects(observe(click,async()=>{count++;throw Error("lost");}),/lost/);
   assert.equal(count,1);

@@ -259,18 +259,18 @@ export function debugging(api, timeoutMs) {
       if (![x,y].every(Number.isFinite)) throw Error("No trusted target.");
       if (op === "fill" || op === "press") {
         if (!point.focused) throw Error("Target focus not verified.");
+        // CDP targets focus, not a node. Keep the final DOM check next to dispatch.
+        await check();
+        const ready = JSON.parse(await locate("verifyKeyboard"));
+        checkConnection();
+        if (!ready.focused) throw Error("Target focus not verified.");
         if (op === "fill") {
-          // insertText targets focus, not a node. Keep async tab checks before the final DOM read.
-          await check();
-          const ready = JSON.parse(await locate("verifyFill"));
-          checkConnection();
-          if (!ready.focused) throw Error("Target focus not verified.");
           await api.sendCommand(target, "Input.insertText", {text:value});
           await check();
           return await locate("confirm");
         } else {
           const key = {key:value,windowsVirtualKeyCode:keys[/** @type {keyof typeof keys} */ (value)]};
-          await send("Input.dispatchKeyEvent", {...key,type:"keyDown",text:value==="Enter"?"\r":value===" "?" ":""});
+          await api.sendCommand(target,"Input.dispatchKeyEvent", {...key,type:"keyDown",text:value==="Enter"?"\r":value===" "?" ":""});
           await send("Input.dispatchKeyEvent", {...key,type:"keyUp"});
         }
       } else {

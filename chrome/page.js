@@ -34,9 +34,12 @@ export async function page(cmd) {
     /** @param {Element} el */
     const rootOf = el => /** @type {Document|ShadowRoot} */ (el.getRootNode());
     /** @param {Element} el */
-    function connected(el) {
+    function connected(el, requireFocus = false) {
       while (el.isConnected) {
         const root = rootOf(el);
+        // Check the tab-local chain, including iframe and shadow hosts.
+        // document.hasFocus() would reject a correctly targeted background tab.
+        if (requireFocus && root.activeElement !== el) return false;
         if ("host" in root) el = root.host;
         else if (root === document) return true;
         else {
@@ -756,14 +759,13 @@ export async function page(cmd) {
             !(is(el,"textarea") || is(el,"input") && /^(text|search|tel|url|email)$/.test(el.type)) ||
             (value === "" && (!is(el,"input") || !el.value))))
           return {error:"Trusted fill requires a writable text field."};
-        const verifying = op === "fill" && cmd.phase === "verifyFill";
+        const verifying = cmd.phase === "verifyKeyboard";
         if (!verifying) el.focus();
         if (!current() || !observed(el) || rootOf(el).activeElement !== el || disabled(el) ||
             (op === "press" && !formCurrent(el))) return changed;
         if (op === "fill" && (is(el,"textarea") || is(el,"input"))) {
           if (readonly(el) || password(el)) return changed;
           if (!verifying) el.select();
-          if (verifying && !el.ownerDocument.hasFocus()) return changed;
           // Chrome exposes no selection offsets for email; compare the selected display text.
           if (el.type === "email" ? el.ownerDocument.getSelection()?.toString() !== el.value :
               el.selectionStart !== 0 || el.selectionEnd !== el.value.length) return changed;
@@ -793,7 +795,7 @@ export async function page(cmd) {
         if (!end) return {error:"Covered drop target. Inspect the page with see."};
         return {text:JSON.stringify({...start,toX:end.x,toY:end.y,hidden:document.hidden})};
       }
-      return {text:JSON.stringify({...start,hidden:document.hidden,focused:keyboard && rootOf(el).activeElement === el})};
+      return {text:JSON.stringify({...start,hidden:document.hidden,focused:keyboard && connected(el,true)})};
     }
     if (op === "click") {
       if (!formCurrent(el)) return changed;

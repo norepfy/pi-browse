@@ -187,7 +187,7 @@ test("trusted fill rechecks focus after async verification immediately before in
       assert.ok(!calls.includes("Input.insertText"));
     } else {
       assert.equal(await fill,"confirmed");
-      assert.deepEqual(calls,["prepare","verify","verifyFill","Input.insertText","verify"]);
+      assert.deepEqual(calls,["prepare","verify","verifyKeyboard","Input.insertText","verify"]);
     }
   }
 });

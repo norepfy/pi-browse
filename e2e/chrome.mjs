@@ -150,6 +150,9 @@ test("real signed-in Chrome: preserve drafts, inspect one failed POST, fail clos
   assert.match(await call("see", owned), /City/);
   const background=(await chrome.pages()).find(p=>p.url===base+"/three").targetId;
   assert.equal(await chrome.evaluate(background,"document.hidden"),true);
+  const hiddenFill=await call("fill",owned,{ref:ref(await call("see",owned),"City"),value:"guest",trusted:true});
+  assert.match(hiddenFill,/verified/);
+  assert.deepEqual(await chrome.evaluate(background,"[document.hidden,city.value,notes.value]"),[true,"guest",""]);
   const readback=await call("scroll",owned,{value:"1"});
   assert.match(readback,/City/);
   assert.equal(await chrome.evaluate(background,"document.hidden"),true);

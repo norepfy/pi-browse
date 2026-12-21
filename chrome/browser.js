@@ -202,7 +202,7 @@ export function createBrowser(api) {
         const f = await frame(id);
         if (f && f.url === t.url) {
           opened.set(id,session);
-          return `${bind(session, id, f)} ${short(publicUrl(f.url), 240)}`;
+          return `${bind(session, id, f)} ${short(publicUrl(f.url), 240)}${t.active === false ? " (background)" : ""}`;
         }
       }
       await new Promise(resolve => setTimeout(resolve, 100));

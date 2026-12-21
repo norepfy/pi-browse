@@ -314,10 +314,10 @@ export async function page(cmd) {
     const waitingControl = op === "wait" && value === "control";
     let checked = false, controlFound = false, newRow = false;
     const pager = state.pager?.session === session && state.pager.ref === cmd.checkRef ? state.pager : undefined;
-    /** @param {Control} [anchor] */
-    function snapshot(anchor) {
+    /** @param {Control} [anchor] @param {HTMLElement} [paragraph] @returns {string} */
+    function snapshot(anchor, paragraph) {
       const viewport = op === "scroll" ? document.createRange() : undefined;
-      const prose = !!viewport || (op === "see" && cmd.prose);
+      const prose = !!paragraph || !!viewport || (op === "see" && cmd.prose);
       const reading = !prose && (op === "see" || op === "rows" || op === "near");
       /** @type {string[]} */
       const lines = [], feedback = [];
@@ -328,19 +328,20 @@ export async function page(cmd) {
       const main = reading && op === "see" ? document.querySelector("main,[role=main]") : null;
       /** @type {HTMLElement[]} */
       const navigation = [];
-      let defer = html(main) && visible(main);
+      let defer = html(main) && (visible(main) || (getComputedStyle(main).display === "contents" &&
+        Array.from(main.children).some(visible)));
       /** @type {Control|undefined} */
       let previousTarget;
       let line = "";
       function flush() {
         const s = clean(line);
-        if (s && matches(s)) lines.push(s);
+        if (s && (paragraph || matches(s))) lines.push(s);
         line = "";
       }
       /** @param {Control} el */
       function walk(el, inRecord = false) {
         if (controlFound || el.matches("script,style,noscript,template")) return;
-        if (viewport && el.matches("iframe,frame,[contenteditable]")) return;
+        if ((viewport || paragraph) && el.matches("iframe,frame,[contenteditable]")) return;
         if (defer && el.ownerDocument === document && el.matches("header,nav,[role=banner],[role=navigation]") &&
             !el.contains(main) && !el.closest("main,[role=main],article,section,form,dialog")) {
           navigation.push(el);
@@ -399,7 +400,9 @@ export async function page(cmd) {
           }
           if (el.matches("input,textarea,select") || (!el.shadowRoot && !el.querySelector(controls) && !is(el,"iframe"))) return;
         } else if (block) flush();
-        if (include && !viewport && (reading || prose) && el.matches("h1,h2,h3,h4,h5,h6,[role=heading]")) line += "# ";
+        const heading = include && !viewport && (reading || prose) && el.matches("h1,h2,h3,h4,h5,h6,[role=heading]");
+        const before = lines.length;
+        if (heading) line += "# ";
         const closed = is(el,"details") && !el.open;
         if (is(el,"iframe")) {
           const body = el.contentDocument?.body;
@@ -422,6 +425,21 @@ export async function page(cmd) {
           else if (html(node)) walk(node, inRecord);
         }
         if (block) flush();
+        // A heading may itself be a permalink. Include its definition as
+        // prose, not clickable refs or form values, without following it.
+        if (heading && reading && op === "see" && needle && lines.length > before &&
+            !el.closest("form,nav,[role=navigation],[contenteditable]")) {
+          const next = el.nextElementSibling;
+          if (html(next) && is(next,"p")) {
+            const text = snapshot(undefined,next);
+            if (text) lines.push(text.length > 480 ? text.slice(0,480) + "…" : text);
+          }
+        }
+      }
+      if (paragraph) {
+        walk(paragraph);
+        flush();
+        return lines.join(" ");
       }
       const title = clean(document.title);
       if (op === "see" && title && matches(title)) feedback.push(title);

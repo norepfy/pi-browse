@@ -396,6 +396,39 @@ inPage("crop rejects partial cover outside the center and overlays above a shado
   check(await shot()!==original);
 });
 
+inPage("boxless main still leads site search, without promoting hidden content",async()=>{
+  document.body.innerHTML='<header><a href="#nav">Global site</a></header>'+
+    '<main style="display:contents"><div>Article body</div><nav><button>Next step</button></nav></main>';
+  const whole=await see();
+  check(whole.indexOf("Article body") < whole.indexOf("Global site") && whole.includes("Next step"),whole);
+  check((await see({match:"Global site"})).includes("link Global site"));
+  document.querySelector("main").parentElement.insertAdjacentHTML("beforeend","<p>After</p>");
+  document.querySelector("main").style.display="none";
+  const hidden=await see();
+  check(!hidden.includes("Article body") && hidden.indexOf("Global site")<hidden.indexOf("After"),hidden);
+});
+
+inPage("filtered headings show adjacent prose without navigating or arming unrelated fields",async()=>{
+  document.body.innerHTML='<h2 id="limits"><a href="#limits">Range limits</a></h2>'+
+    '<p>Returns <a href="#empty"><code>empty</code></a> for <code>n &gt; 9</code>.'+
+    '<span hidden>hidden</span><input value="draft"><button>Send</button><span contenteditable>private</span></p>'+
+    '<p>Unrelated later text</p><h3>Another section</h3><p>Other prose</p>';
+  const found=await see({match:"range limits"});
+  check(found.includes("link Range limits") && found.includes("Returns empty for n > 9."),found);
+  check(!/draft|Send|hidden|private|later|Other|link empty/.test(found),found);
+  check((await run("click",{ref:"r2"})).error && !location.hash);
+  check((await see({match:"Another section"})).includes("Other prose"));
+  const next=document.querySelector("h3 + p");
+  next.innerHTML='<iframe></iframe>';
+  next.firstChild.contentDocument.body.textContent="frame secret";
+  check(!(await see({match:"Another section"})).includes("secret"));
+  next.hidden=true;
+  next.textContent="invisible paragraph";
+  check(!(await see({match:"Another section"})).includes("invisible"));
+  check(!(await see({match:"missing"})).includes("Other prose"));
+  check(!(await see({match:"range limits",limit:12})).includes("Returns"));
+});
+
 inPage("distinguish site search from a table filter and reject a changed scope",async()=>{
   document.body.innerHTML='<header><form><input placeholder="Search..."></form></header>'+
     '<main><label>Search: <input type=search aria-controls="grid"></label><table id=grid><tr><td>Row</td></tr></table></main>';

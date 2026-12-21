@@ -146,6 +146,7 @@ test("real signed-in Chrome: preserve drafts, inspect one failed POST, fail clos
   await until(async () => !(await chrome.pages()).some(p => p.targetId === second), "closed tab");
   await assert.rejects(call("click", other, { ref: ref(b, "Save") }, "two"));
   const opened = await call("open", undefined, { value: base + "/three" });
+  assert.match(opened, / \(background\)$/);
   const owned = opened.split(" ")[0];
   assert.match(await call("see", owned), /City/);
   await assert.rejects(call("close", other, {}, "two"));

@@ -322,6 +322,12 @@ export async function page(cmd) {
       const lines = [], feedback = [];
       /** @type {Map<number, Control>} */
       const candidates = new Map();
+      // Keep the task's controls ahead of site-wide navigation. Defer
+      // whole landmarks, not individual fields separated from their labels.
+      const main = reading && op === "see" ? document.querySelector("main,[role=main]") : null;
+      /** @type {HTMLElement[]} */
+      const navigation = [];
+      let defer = html(main) && visible(main);
       /** @type {Control|undefined} */
       let previousTarget;
       let line = "";
@@ -333,6 +339,11 @@ export async function page(cmd) {
       /** @param {Control} el */
       function walk(el, inRecord = false) {
         if (controlFound || el.matches("script,style,noscript,template")) return;
+        if (defer && el.ownerDocument === document && el.matches("header,nav,[role=banner],[role=navigation]") &&
+            !el.contains(main) && !el.closest("main,[role=main],article,section,form,dialog")) {
+          navigation.push(el);
+          return;
+        }
         if (anchor && el !== anchor) {
           // Stay inside this one record, even for nested lists and shared
           // forms. Never expand a nearby read into prefilled drafts.
@@ -430,7 +441,11 @@ export async function page(cmd) {
             }
           }
         }
-      } else if (document.body) walk(document.body);
+      } else if (document.body) {
+        walk(document.body);
+        defer = false;
+        for (const el of navigation) walk(el);
+      }
       flush();
       if (prose && needle) {
         // Search rendered prose before paging. Bound the context on both sides:

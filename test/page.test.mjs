@@ -388,6 +388,12 @@ inPage("crop rejects partial cover outside the center and overlays above a shado
 inPage("distinguish site search from a table filter and reject a changed scope",async()=>{
   document.body.innerHTML='<header><form><input placeholder="Search..."></form></header>'+
     '<main><label>Search: <input type=search aria-controls="grid"></label><table id=grid><tr><td>Row</td></tr></table></main>';
+  const nav=document.createElement("nav");
+  nav.innerText="Site navigation ".repeat(100);
+  document.querySelector("header").after(nav);
+  document.querySelector("td").textContent = "Row ".repeat(100);
+  const front=await see({limit:250});
+  check(front.includes("controls=table") && !front.includes("in=header") && !front.includes("Site navigation"),front);
   const result=await see({match:"Search"});
   check(result.includes('Search... "" in=header') && result.includes('Search: "" controls=table'));
   const ref=refOf(result,"controls=table");

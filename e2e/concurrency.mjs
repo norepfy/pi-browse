@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import test from "node:test";
 import { isolated, launch, prepare, until } from "../bench/chrome.mjs";
 import { request } from "../native/client.mjs";
+import register from "../src/index.ts";
 
 test("same-tab writers, human edits and a lost submission reply", async t => {
   const home = mkdtempSync("/tmp/browse-race-");
@@ -44,7 +45,7 @@ test("same-tab writers, human edits and a lost submission reply", async t => {
     const view = await call("see");
     const ref = label => view.split("\n").find(line => line.includes(label) && line.includes("[r"))
       ?.match(/\[(r\d+)\]/)?.[1] ?? assert.fail(view);
-    return { view, fill: () => call("fill", { ref: ref("Notes"), value: session }),
+    return { tab, view, ref, fill: () => call("fill", { ref: ref("Notes"), value: session }),
       save: () => call("click", { ref: ref("Save") }) };
   }
 
@@ -66,11 +67,28 @@ test("same-tab writers, human edits and a lost submission reply", async t => {
   assert.deepEqual(await chrome.evaluate(target, "[notes.value, saves]"), ["human", []]);
   const fresh = await observe("one");
   assert.match(fresh.view, /human/);
+  let tool;
+  register({registerTool:t=>{tool=t;}});
+  const run = async (op,tab,args={}) => (await tool.execute("id",{op,tab,...args},undefined,undefined,
+    {sessionManager:{getSessionId:()=>"one"}})).content[0].text;
   writeFileSync(marker, "");
-  await assert.rejects(fresh.save(), /disconnect|ECONNRESET/i);
+  await assert.rejects(run("click",fresh.tab,{ref:fresh.ref("Save")}), /disconnect|ECONNRESET/i);
   await until(connected, "native reconnection");
   await assert.rejects(fresh.save(), /changed|unavailable/i);
-  assert.match((await observe("one")).view, /human/);
+  const next=(await tabs("one")).split(" ")[0];
+  assert.notEqual(next,fresh.tab);
+  await run("see",next,{match:"Notes"});
+  const filtered=await run("see",next,{match:"Save"});
+  const ref=filtered.match(/\[(r\d+)\] button Save/)?.[1] ?? assert.fail(filtered);
+  // A new handle and a fresh button ref are not proof of submission state.
+  const replay=await run("click",next,{ref}).catch(err=>String(err));
+  assert.deepEqual(await chrome.evaluate(target, "saves"),["human"]);
+  assert.match(replay,/uncertain/i);
+  await assert.rejects(run("batch",next,{steps:[{op:"click",ref}]}), /uncertain/i);
+  await run("see",next,{limit:4});
+  await assert.rejects(run("eval",next,{value:"saves.push('again')"}), /uncertain/i);
+  assert.match(await run("see",next), /human/);
+  assert.equal(await run("eval",next,{value:"saves.length"}),"1");
   assert.deepEqual(await chrome.evaluate(target, "[notes.value, edits, saves]"),
     ["human", [sessions[winner], "human"], ["human"]]);
 });

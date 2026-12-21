@@ -4,7 +4,7 @@ import { constants, existsSync, openSync, closeSync, fstatSync, readSync, lstatS
 import { join, basename } from "node:path";
 import { homedir } from "node:os";
 import { operations, validate, type Command } from "../chrome/protocol.js";
-import { request } from "../native/client.mjs";
+import { MissingReply, request } from "../native/client.mjs";
 
 const fields = {
   ref: Type.Optional(Type.String()),
@@ -44,25 +44,51 @@ export function staged(name: string, root = join(homedir(), ".local/share/pi-bro
 export function journal() {
   type Progress = { scope:string; entries:string[]; phase:"running"|"uncertain"|"done" };
   const history = new Map<string, Progress>();
-  const pending = (scope:string) => {
-    for (const item of history.values()) if (item.scope === scope && item.phase !== "done") return item;
-  };
+  // Single actions share the batch gate, not the retained progress slots.
+  const pending = new Map<string, Progress>();
+  function finish(item: Progress) {
+    if (pending.get(item.scope) !== item) return;
+    pending.delete(item.scope);
+    item.phase = "done";
+  }
   function check(scope: string) {
-    const item = pending(scope);
-    if (item?.phase === "running") throw Error("Batch in progress; use progress.");
-    if (item) throw Error("Batch outcome uncertain. Check progress and reconcile with a complete unfiltered see on this tab. Do not replay.");
+    const item = pending.get(scope);
+    if (!item) return;
+    const kind = item.entries.length ? "Batch" : "Action";
+    if (item.phase === "running") throw Error(kind + " in progress.");
+    throw Error(kind + " outcome uncertain. Reconcile with a complete unfiltered see on this tab. Do not replay.");
   }
   return {
     check,
     // Bind the read before sending it. A stale or overlapping see must never
-    // reconcile a batch which was still running (or hadn't even started).
+    // reconcile an action which was still running (or hadn't even started).
     inspect(scope: string) {
-      const item = pending(scope);
+      const item = pending.get(scope);
       if (item?.phase !== "uncertain") return;
       return (snapshot:string) => {
-        if (!snapshot.startsWith("STOP:") && !snapshot.includes("… more:") && snapshot.trim())
-          item.phase = "done";
+        if (!/(^|\n)STOP:/.test(snapshot) && !snapshot.includes("… more:") && snapshot.trim())
+          finish(item);
       };
+    },
+    async single(scope: string, cmd: Command, send: (cmd: Command) => Promise<unknown>) {
+      check(scope);
+      const item: Progress = {scope,entries:[],phase:"running"};
+      pending.set(scope,item);
+      try {
+        return await observe(cmd, async next => {
+          try {
+            const reply = await send(next);
+            if (typeof reply !== "string") throw new MissingReply(Error("Invalid Chrome reply"));
+            return reply;
+          } catch (error) {
+            if (!(error instanceof MissingReply)) throw error;
+            item.phase = "uncertain";
+            throw Error(error.message + ". Action outcome uncertain. Inspect with a complete unfiltered see; do not replay.");
+          }
+        });
+      } finally {
+        if (item.phase === "running") finish(item);
+      }
     },
     get(key: string) {
       const item = history.get(key);
@@ -83,8 +109,9 @@ export function journal() {
           item.entries = entries;
           history.delete(key);
           history.set(key,item);
+          pending.set(scope,item);
         });
-        if (!report.includes("\nSTOP:")) item.phase = "done";
+        if (!report.includes("\nSTOP:")) finish(item);
         return report;
       } finally {
         if (item.phase === "running") item.phase = "uncertain";
@@ -185,19 +212,19 @@ export default function browse(pi: ExtensionAPI) {
     parameters,
     async execute(_id, {steps,op,...args}, signal, _update, ctx) {
       const session = ctx.sessionManager.getSessionId();
-      const send = (cmd:Command) => observe(cmd, next=>request(next,signal));
-      const batches = journals.get(session);
+      const transport = (cmd:Command) => request(cmd,signal);
+      const send = (cmd:Command) => observe(cmd,transport);
+      const actions = journals.get(session) ?? journal();
       // Chrome tab IDs persist when a reconnect or navigation changes handles.
       const scope = args.tab?.split("-")[0] ?? "";
       if (op === "progress") {
         if (!args.tab || steps) throw Error("progress needs the original batch tab.");
-        return {content:[{type:"text",text:(batches ?? journal()).get(args.tab)}],details:undefined};
+        return {content:[{type:"text",text:actions.get(args.tab)}],details:undefined};
       }
       if (op === "batch") {
         if (!args.tab || !steps?.length) throw Error("batch requires tab and steps.");
-        const current = batches ?? journal();
-        if (!batches) journals.set(session,current);
-        const text = await current.run(args.tab, steps.map(step=>({...step,session,tab:args.tab})),send,scope);
+        journals.set(session,actions);
+        const text = await actions.run(args.tab, steps.map(step=>({...step,session,tab:args.tab})),send,scope);
         return {content:[{type:"text",text}],details:undefined};
       }
       if (steps) throw Error("steps only valid for batch.");
@@ -222,11 +249,12 @@ export default function browse(pi: ExtensionAPI) {
       }
       const cmd: Command = { ...args, op, session };
       if (["see","diff","rows","near"].includes(op)) cmd.limit ??= preview;
-      if (validate(cmd) === "write" || op === "close") batches?.check(scope);
+      const write = validate(cmd) === "write" || op === "close";
+      if (write) journals.set(session,actions);
       if (op === "upload") cmd.file = staged(cmd.value!);
-      const reconcile = op === "see" && !args.match && !args.offset && /^\d+-/.test(args.tab ?? "")
-        ? batches?.inspect(scope) : undefined;
-      const text = await send(cmd);
+      const reconcile = op === "see" && !cmd.prose && !args.match && !args.offset && /^\d+-/.test(args.tab ?? "")
+        ? actions.inspect(scope) : undefined;
+      const text = await (write ? actions.single(scope,cmd,transport) : send(cmd));
       if (typeof text !== "string") throw Error("Invalid Chrome reply; check state before retrying.");
       if (op === "wait" && args.value && text === "Text found.")
         throw Error("Chrome did not verify a control. Reload the updated extension.");

@@ -9,6 +9,16 @@ import { privateDir } from "./paths.mjs";
 
 /** @import { Socket } from "node:net" */
 
+// Distinguish lost replies after dispatch from local failures and explicit
+// host rejections, without guessing from OS- or browser-specific messages.
+export class MissingReply extends Error {
+  /** @param {unknown} cause */
+  constructor(cause) {
+    super(cause instanceof Error ? cause.message : "Chrome reply lost", {cause});
+    if (cause instanceof Error) this.name = cause.name;
+  }
+}
+
 // Each Chrome host publishes a unique socket. Never choose between profiles,
 // and never send anything until discovery is complete.
 /** @param {AbortSignal} signal */
@@ -66,6 +76,7 @@ export async function request(payload, signal, prepare = true) {
   const data = frame({ payload, deadline }, requestLimit - 64);
   /** @type {Socket | undefined} */
   let socket;
+  let awaitingReply = false;
   try {
     socket = await findHost(stop);
     stop.throwIfAborted();
@@ -82,19 +93,23 @@ export async function request(payload, signal, prepare = true) {
       throw Error(`Chrome not connected.\n${output}`);
     }
     socket.write(data);
+    awaitingReply = true;
     for await (const reply of frames(socket, replyLimit)) {
       stop.throwIfAborted();
       if (isObject(reply)) {
-        if (typeof reply.error === "string") throw Error(reply.error);
+        if (typeof reply.error === "string") {
+          awaitingReply = false;
+          throw Error(reply.error);
+        }
         if (Object.hasOwn(reply, "value")) return reply.value;
       }
       throw Error("Invalid Chrome reply");
     }
     throw Error("Chrome disconnected; check the page before repeating the action");
   } catch (error) {
-    if (timer.aborted) throw Error("Chrome request timed out; check the page before repeating the action");
-    signal?.throwIfAborted();
-    throw error;
+    const reason = timer.aborted ? Error("Chrome request timed out; check the page before repeating the action")
+      : signal?.aborted ? signal.reason : error;
+    throw awaitingReply ? new MissingReply(reason) : reason;
   } finally {
     socket?.destroy();
   }

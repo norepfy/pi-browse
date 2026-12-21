@@ -5,7 +5,7 @@ import { chmodSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, s
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
-import { request } from "./client.mjs";
+import { MissingReply, request } from "./client.mjs";
 import { frame, frames, replyLimit, requestLimit } from "./frames.mjs";
 
 const origin = "chrome-extension://aoebkilgolidopblipfbddagbhnbnjlc/";
@@ -126,20 +126,21 @@ test("concurrent requests, out-of-order, split and coalesced replies", { timeout
   const values = await results;
   assert.deepEqual(values.slice(0, -1).map(x => x.value), inputs.slice(0, -1));
   assert.equal(values.at(-1).reason.message, "page closed");
+  assert.ok(!(values.at(-1).reason instanceof MissingReply));
 });
 
 test("abort and timeout discard late replies, without replaying the action", { timeout: 5000 }, async t => {
   const { start } = setup(t);
   const { next, reply } = await start();
-  await assert.rejects(request("cancelled", AbortSignal.abort()), { name: "AbortError" });
+  await assert.rejects(request("cancelled", AbortSignal.abort()), e=>e.name==="AbortError" && !(e instanceof MissingReply));
   await assert.rejects(request("x".repeat(requestLimit)), /exceeds/);
   const controller = new AbortController();
-  const aborted = assert.rejects(request("click", controller.signal), { name: "AbortError" });
+  const aborted = assert.rejects(request("click", controller.signal), e=>e.name==="AbortError" && e instanceof MissingReply);
   const click = await next();
   assert.equal(click.payload, "click");
   controller.abort();
   await aborted;
-  const expired = assert.rejects(request("submit", AbortSignal.timeout(150)), { name: "TimeoutError" });
+  const expired = assert.rejects(request("submit", AbortSignal.timeout(150)), e=>e.name==="TimeoutError" && e instanceof MissingReply);
   const submit = await next();
   assert.equal(submit.payload, "submit");
   await expired;

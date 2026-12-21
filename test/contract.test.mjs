@@ -103,6 +103,51 @@ test("only explicitly staged single files can be sent to the page",async t=>{
   for(const name of ["link","../file",root+"/file",".secret"]) assert.throws(()=>staged(name,root));
 });
 
+test("lost single actions share the tab gate with batches, not their progress slots",async()=>{
+  const {journal}=await import("../src/index.ts");
+  const {MissingReply}=await import("../native/client.mjs");
+  const record=journal();
+  const cmd={op:"fill",session:"s",tab:"12-a",ref:"r1",value:"private"};
+  const sent=Promise.withResolvers();
+  const send=async()=>"ok";
+  await record.run("12-a",[cmd],send,"12");
+  const first=record.single("12",cmd,()=>sent.promise);
+  const early=record.inspect("12");
+  await assert.rejects(record.run("12-b",[cmd],send,"12"),/in progress/);
+  const lost=assert.rejects(first,/uncertain/);
+  sent.reject(new MissingReply(Error("disconnected")));
+  await lost;
+  early?.("stale");
+  assert.equal(record.get("12-a"),"1: fill verified");
+  for (const s of ["", "STOP: verify","response\nSTOP: verify","partial\n… more: see offset=7"])
+    record.inspect("12")?.(s);
+  assert.throws(()=>record.check("12"),/uncertain/);
+  record.check("13");
+  const stale=record.inspect("12");
+  record.inspect("12")("full");
+  await assert.rejects(record.single("12",cmd,async()=>null),/uncertain/);
+  stale("earlier full");
+  await assert.rejects(record.single("12",cmd,send),/uncertain/);
+  record.inspect("12")("fresh");
+  await assert.rejects(record.single("12",cmd,async()=>{throw Error("rejected");}),/rejected/);
+  assert.equal(await record.single("12",cmd,send),"ok");
+});
+
+test("lost automatic readback preserves the acknowledged click and still prevents replay",async()=>{
+  const {journal}=await import("../src/index.ts");
+  const {MissingReply}=await import("../native/client.mjs");
+  const record=journal();
+  const calls=[];
+  const result=await record.single("7",{op:"click",session:"s",tab:"7-aa",ref:"r2"},async cmd=>{
+    calls.push(cmd.op);
+    if(cmd.op==="near")throw new MissingReply(Error("lost"));
+    return "Sent";
+  });
+  assert.deepEqual(calls,["click","near"]);
+  assert.match(result,/Sent.*do not repeat/s);
+  assert.throws(()=>record.check("7"),/uncertain/);
+});
+
 test("progress retains only outcomes across interruption and stops on restriction", async () => {
   const {journal} = await import("../src/index.ts");
   const record = journal();

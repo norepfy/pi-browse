@@ -1,0 +1,68 @@
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { chmodSync, renameSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
+import { join } from "node:path";
+import { frame, frames, isObject, replyLimit, requestLimit, timeout } from "./frames.mjs";
+import { origin } from "./identity.mjs";
+import { privateDir } from "./paths.mjs";
+
+/** @import { Socket } from "node:net" */
+
+if (process.argv[2] !== origin) throw Error("Unexpected Chrome extension origin");
+process.umask(0o077);
+
+/** @type {Map<number, Socket>} */
+const pending = new Map();
+let sequence = 0;
+
+/** @param {Socket} socket */
+async function serve(socket) {
+  const id = ++sequence;
+  const timer = setTimeout(() => socket.destroy(), timeout);
+  socket.on("close", () => {
+    clearTimeout(timer);
+    pending.delete(id);
+  });
+  try {
+    for await (const message of frames(socket, requestLimit)) {
+      if (socket.destroyed || pending.has(id) ||
+          !isObject(message) || !Object.hasOwn(message, "payload") ||
+          typeof message.deadline !== "number" || !Number.isSafeInteger(message.deadline) ||
+          message.deadline <= Date.now()) {
+        throw Error("Invalid or expired request");
+      }
+      if (process.stdout.writableLength > 64 * requestLimit) {
+        socket.end(frame({ error: "Chrome busy; action not sent" }, replyLimit));
+        return;
+      }
+      pending.set(id, socket);
+      process.stdout.write(frame({ id, payload: message.payload, deadline: message.deadline }, requestLimit));
+    }
+  } catch {
+    socket.destroy();
+  }
+}
+
+// Only advertise a listening socket. Unique paths avoid clobbering a live
+// host when two Chrome profiles start or a service worker restarts.
+const path = join(privateDir(), randomBytes(6).toString("hex"));
+const server = createServer(serve);
+server.maxConnections = 64;
+server.listen(path);
+await once(server, "listening");
+chmodSync(path, 0o600);
+renameSync(path, path + ".sock");
+process.on("exit", () => rmSync(path + ".sock", { force: true }));
+for (const event of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(event, () => process.exit(0));
+process.stdout.on("error", () => process.exit(1));
+process.stdout.write(frame({ ready: true }, requestLimit));
+
+for await (const reply of frames(process.stdin, replyLimit)) {
+  if (!isObject(reply) || typeof reply.id !== "number") continue;
+  const socket = pending.get(reply.id);
+  if (!socket || socket.destroyed || socket.writableEnded) continue;
+  socket.end(frame(reply, replyLimit));
+}
+// EOF means the Chrome port is gone. Drop every outstanding local request.
+process.exit(0);

@@ -1,0 +1,218 @@
+import { diagnostics } from "./diagnostics.js";
+
+/** @typedef {import("./protocol.js").Command} Command */
+
+// No caller-supplied CDP method, expression, selector or screen coordinate.
+/** @param {typeof chrome.debugger} api @param {number} [timeoutMs] */
+export function debugging(api, timeoutMs) {
+  // Hidden tabs can leave Page.captureScreenshot pending beyond the native
+  // request deadline. Bound only setup, read-only capture and cleanup, never
+  // release a lock by racing a mutating input command against a timer.
+  /** @template T @param {Promise<T>} work @param {string} stage @param {number} [budget] */
+  async function bounded(work, stage, budget = 10_000) {
+    let timer;
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Error(stage + " timed out. " +
+        (stage === "Screenshot" ? "No image. Use see or make the tab visible." : "Verify the tab; no automatic retry."))), timeoutMs ?? budget);
+    });
+    try { return await Promise.race([work, deadline]); }
+    finally { clearTimeout(timer); }
+  }
+  // No new attachment or write until late setup/cleanup has actually settled.
+  const attaching = new Set();
+  /** @type {Map<number,Promise<void>>} */
+  const detaching = new Map();
+  /** @param {number} id */
+  function assertReady(id) {
+    if (detaching.has(id)) throw Error("Debugger cleanup unresolved; writes paused. Check Chrome and use see.");
+    if (attaching.has(id)) throw Error("Debugger attachment unresolved. Use see.");
+  }
+  const log = diagnostics(api);
+  /** @type {Map<number,{owner:string,timer?:ReturnType<typeof setTimeout>}>} */
+  const attached = new Map();
+
+  /** @param {number} id */
+  function clear(id) {
+    clearTimeout(attached.get(id)?.timer);
+    attached.delete(id);
+    log.stop(id);
+  }
+  api.onDetach.addListener(({tabId}) => {
+    if (tabId !== undefined) { clear(tabId); detaching.delete(tabId); }
+  });
+  /** @param {number} id */
+  async function release(id) {
+    if (!attached.has(id)) return;
+    clear(id);
+    const pending = api.detach({tabId:id}).then(() => {
+      if (detaching.get(id) === pending) detaching.delete(id);
+    });
+    detaching.set(id,pending);
+    // Navigation/trace expiry may call release without awaiting it. On failure
+    // keep the guard until Chrome itself confirms detach.
+    await bounded(pending, "Debugger detach").catch(() => {});
+  }
+
+  /** @param {number} id @param {string} owner @param {string} url @param {Command} cmd
+   * @param {()=>Promise<void>} verify @param {(phase?:import("./protocol.js").InputPhase)=>Promise<string>} locate */
+  async function run(id, owner, url, cmd, verify, locate) {
+    const {op, value = ""} = cmd;
+    assertReady(id);
+    const previous = attached.get(id);
+    if (previous && previous.owner !== owner) throw Error("Another session is tracing this tab.");
+    if (op === "logs" || op === "stop") {
+      if (!previous?.timer) throw Error("No trace for this document. Start trace before acting.");
+      if (op === "logs") return log.read(id, cmd.match) || "No matching diagnostics observed.";
+      await release(id);
+      assertReady(id);
+      return "Trace cleared.";
+    }
+    if (previous && op === "trace") throw Error("Trace already running. Use logs or stop.");
+    const target = {tabId:id};
+    const connection = previous ?? {owner};
+    if (!previous) {
+      attaching.add(id);
+      const pending = api.attach(target, "1.3");
+      try {
+        await bounded(pending, "Debugger attach");
+        attached.set(id, connection);
+        attaching.delete(id);
+      } catch (error) {
+        // A late attach still belongs to this request. Do not detach a new client.
+        void pending.then(() => {
+          attached.set(id,connection);
+          return release(id);
+        }, () => {}).finally(() => attaching.delete(id));
+        throw error;
+      }
+    }
+    async function check() {
+      await verify();
+      if (attached.get(id) !== connection) throw Error("Debugger disconnected. Verify state before retrying.");
+    }
+    /** @param {string} method @param {object} args */
+    async function send(method, args) {
+      await check();
+      return api.sendCommand(target, method, args);
+    }
+    let emulating = false, painting = false, failed = false;
+    const emulate = "Emulation.setFocusEmulationEnabled";
+    try {
+      if (op === "trace") {
+        await check();
+        await log.start(id, new URL(url).origin, value || undefined);
+        await check();
+        connection.timer = setTimeout(() => { void release(id); }, 60_000);
+        return "Tracing for 60s. Read logs, then stop.";
+      }
+      if (op === "shot") {
+        const targetView = await bounded(locate(), "Screenshot target");
+        const {hidden,width,height,dpr,x=0,y=0} = JSON.parse(targetView);
+        let clip;
+        if (value === "full" || cmd.ref) {
+          if (![width,height].every(n => Number.isFinite(n) && n >= 1 && n <= 8192) ||
+              width * height > 12_000_000 || !Number.isFinite(dpr) || dpr <= 0)
+            throw Error("Unsupported screenshot dimensions. Use a viewport shot.");
+          clip = {x,y,width,height,scale:1/Math.max(1,dpr)};
+        }
+        // Cold hidden tabs may not paint a compositor frame. Keep the
+        // compositor running for one capture without focusing the page.
+        // No stream frames are requested for consumption, stored or forwarded.
+        if (hidden) {
+          await check();
+          painting = true;
+          await bounded(api.sendCommand(target,"Page.startScreencast",{
+            format:"jpeg",quality:1,maxWidth:2,maxHeight:2,everyNthFrame:1_000_000
+          }), "Screenshot setup");
+        }
+        const shot = /** @type {{data?:string}} */ (await bounded(send("Page.captureScreenshot",
+          {format:"jpeg",quality:75,fromSurface:true,captureBeyondViewport:!!clip,clip}), "Screenshot", 15_000));
+        if (painting) {
+          await check();
+          await bounded(api.sendCommand(target,"Page.stopScreencast",{}), "Screenshot cleanup")
+            .catch(() => { throw Error("Screenshot cleanup failed. Check debugger state."); });
+          painting = false;
+        }
+        await check();
+        if (cmd.ref && await bounded(locate(), "Screenshot target") !== targetView)
+          throw Error("Screenshot target changed. Inspect with see.");
+        if (!shot?.data) throw Error("No screenshot.");
+        return shot.data;
+      }
+      const keys = {Enter:13, Tab:9, Escape:27, Backspace:8, Delete:46, ArrowLeft:37,
+        ArrowUp:38, ArrowRight:39, ArrowDown:40, Home:36, End:35, " ":32};
+      if (op === "press" && !Object.hasOwn(keys,value)) throw Error("Unsupported trusted key.");
+      await check();
+      let point = JSON.parse(await locate());
+      if (point.hidden && (op === "click" || op === "drag")) {
+        // Focus/visibility handlers can change the form or replace the target.
+        // Check before emulation, then resolve the original ref again afterwards.
+        await check();
+        emulating = true;
+        await bounded(api.sendCommand(target,emulate,{enabled:true}), "Background focus");
+        point = JSON.parse(await locate());
+        if (point.hidden) throw Error("Background target still hidden. No click sent.");
+      }
+      const {x,y,toX,toY} = point;
+      if (![x,y].every(Number.isFinite)) throw Error("No trusted target.");
+      if (op === "fill" || op === "press") {
+        if (!point.focused) throw Error("Target focus not verified.");
+        if (op === "fill") {
+          if (!value) throw Error("Use ordinary fill to clear a field.");
+          await send("Input.insertText", {text:value});
+          await check();
+          return await locate("confirm");
+        } else {
+          const key = {key:value,windowsVirtualKeyCode:keys[/** @type {keyof typeof keys} */ (value)]};
+          await send("Input.dispatchKeyEvent", {...key,type:"keyDown",text:value==="Enter"?"\r":value===" "?" ":""});
+          await send("Input.dispatchKeyEvent", {...key,type:"keyUp"});
+        }
+      } else {
+        /** @param {string} type @param {number} x @param {number} y @param {number} buttons */
+        const mouse = (type,x,y,buttons) => send("Input.dispatchMouseEvent", {
+          type,x,y,buttons,button:type==="mouseMoved" && !buttons?"none":"left",
+          clickCount:type==="mouseMoved"?0:1,
+        });
+        await mouse("mouseMoved",x,y,0);
+        if (op !== "hover") {
+          const again = JSON.parse(await locate(op === "click" ? "armClick" : undefined));
+          if (emulating && again.hidden) throw Error("Background focus lost. No click sent.");
+          if (again.x!==x || again.y!==y || again.toX!==toX || again.toY!==toY)
+            throw Error("Target moved during hover. Use see.");
+          if (op === "drag" && ![toX,toY].every(Number.isFinite)) throw Error("No drop target.");
+          await mouse("mousePressed",x,y,1);
+          if (op === "drag") {
+            for (let i=1;i<=8;i++) await mouse("mouseMoved",x+(toX-x)*i/8,y+(toY-y)*i/8,1);
+          }
+          await mouse("mouseReleased",toX??x,toY??y,0);
+        }
+      }
+      await check();
+      if (op === "click") return await locate("confirm");
+      return "Trusted input dispatched; effect unknown. Verify with see.";
+    } catch (error) {
+      failed = true;
+      throw error;
+    } finally {
+      if (emulating && attached.get(id) === connection) {
+        try { await bounded(api.sendCommand(target, emulate,{enabled:false}), "Focus restore"); }
+        catch {
+          await release(id);
+          // Preserve any original STOP/access error. A pending detach still
+          // blocks writes independently of inspection or a new Pi session.
+          if (!failed) throw Error("Focus restore failed. Input outcome unknown; verify state and debugger before continuing.");
+        }
+      }
+      // On uncertain screenshot setup/capture/stop, detach even during a trace
+      // so no compositor stream or late frame can survive the failed request.
+      if ((!connection.timer || painting) && attached.get(id) === connection)
+        await release(id);
+      if (!failed) assertReady(id);
+    }
+  }
+  function assertReloadable() {
+    if (attaching.size || attached.size || detaching.size)
+      throw Error("Debugger busy or cleanup pending. Stop tracing or check Chrome before reload.");
+  }
+  return {run,release,assertReady,assertReloadable,owner:/** @param {number} id */ id => attached.get(id)?.owner};
+}

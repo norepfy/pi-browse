@@ -1,0 +1,415 @@
+import { validate } from "./protocol.js";
+import { debugging } from "./debug.js";
+import { page } from "./page.js";
+
+const stale = "Tab/document changed or unavailable. Run tabs, then see. Verify state before retrying.";
+/** @typedef {import("./protocol.js").Command} Command
+ * @typedef {{id:number, session:string, url:string, documentId:string, revision:number,
+ *   routed?:boolean, needsCheck?:string, snapshot?:{query:string,text:string,rows:boolean}, inspecting:number, since?:number, action?:number}} Handle
+ * @typedef {{documentId:string, origin:string, pending:Map<string, number>, droppedThrough:number,
+ *   log:Map<string, {seq:number, text:string, failure?:number}>}} Watch
+ */
+
+/** @param {string | undefined} url */
+const web = url => !!url && /^https?:\/\//i.test(url);
+/** @param {string} s @param {number} n */
+const short = (s, n) => s.length > n ? s.slice(0, n) + "…" : s;
+/** @param {string} s @param {string} [filter] */
+const matches = (s, filter) => !filter || s.toLowerCase().includes(filter.toLowerCase());
+
+// Match internally on the original URL but never include URL credentials,
+// query parameters or fragments in tab listings, open results or traffic.
+/** @param {string} value */
+function publicUrl(value) {
+  const u = new URL(value);
+  return u.origin + u.pathname;
+}
+
+/** @template K, V @param {Map<K,V>} map @param {number} max */
+function trim(map, max) {
+  if (map.size > max) {
+    for (const [key, value] of map) { map.delete(key); return value; }
+  }
+}
+
+// Refuse even prefilled fields when draft status is unclear.
+function safeToClose() {
+  /** @param {Document | ShadowRoot} root @returns {boolean} */
+  function empty(root) {
+    for (const el of root.querySelectorAll("*")) {
+      const shadow = el.shadowRoot ?? (el instanceof HTMLElement && chrome.dom.openOrClosedShadowRoot(el));
+      if (shadow && !empty(shadow)) return false;
+      if (el.matches("iframe,frame")) return false;
+      // Clearing prefilled text is also an unsaved edit.
+      if (el instanceof HTMLTextAreaElement && (el.value || el.defaultValue)) return false;
+      if (el instanceof HTMLInputElement && !["button","hidden","reset","submit","image"].includes(el.type) &&
+          (["checkbox","radio"].includes(el.type) ? el.checked !== el.defaultChecked : el.value || el.defaultValue)) return false;
+      if (el instanceof HTMLSelectElement && Array.from(el.options).some(o => o.selected !== o.defaultSelected)) return false;
+      if (el instanceof HTMLElement && el.isContentEditable && el.innerHTML) return false;
+    }
+    return true;
+  }
+  return empty(document);
+}
+
+/** @param {string} before @param {string} after */
+function changes(before, after) {
+  const a = before.split("\n"), b = after.split("\n");
+  let start = 0, end = 0;
+  const common = Math.min(a.length, b.length);
+  while (start < common && a[start] === b[start]) start++;
+  while (end < common-start && a.at(-1-end) === b.at(-1-end)) end++;
+  if (start === a.length && start === b.length) return "No change in this slice.";
+  if (a.length === b.length) {
+    const out = [];
+    for (let i=start; i<a.length-end; i++) {
+      if (a[i] === b[i]) continue;
+      out.push("Line " + (i+1) + ":", "- "+a[i], "+ "+b[i]);
+    }
+    return out.join("\n");
+  }
+  return "Changed from line " + (start+1) + ":\n" + [
+    ...a.slice(start,a.length-end).map(s=>"- "+s), ...b.slice(start,b.length-end).map(s=>"+ "+s)
+  ].join("\n");
+}
+
+/** @param {typeof chrome} api @returns {((cmd: Command) => Promise<string>) & {disconnect:()=>void, assertReloadable:()=>void}} */
+export function createBrowser(api) {
+  // No active/current tab and no persistent target IDs across worker restarts.
+  /** @type {Map<string, Handle>} */
+  const handles = new Map();
+  /** @type {Set<number>} */
+  const busy = new Set();
+  /** @type {Map<number, Watch>} */
+  const watches = new Map();
+  // Separate from the rotating traffic window. Keep a stop across SPA URL
+  // changes and new sessions; only replacement of the document clears it.
+  /** @type {Map<number,{documentId:string,status:number}>} */
+  const restrictions = new Map();
+  let sequence = 0;
+  let connectionEpoch = 0;
+  const debug = api.debugger && debugging(api.debugger);
+  /** @type {Map<number,string>} */
+  const opened = new Map();
+
+  /** @param {number} id @param {boolean} [routed] */
+  function invalidate(id, routed = false) {
+    for (const [key, h] of handles) if (h.id === id) {
+      h.routed = routed;
+      handles.delete(key);
+    }
+    watches.delete(id);
+    opened.delete(id);
+    void debug?.release(id);
+  }
+  /** @param {number} id */
+  function removed(id) { invalidate(id); restrictions.delete(id); }
+  api.tabs.onRemoved.addListener(removed);
+  api.tabs.onReplaced.addListener((_, old) => removed(old));
+  const nav = api.webNavigation;
+  /** @param {{frameId:number, tabId:number}} e */
+  const onRoute = e => { if (e.frameId === 0) invalidate(e.tabId, true); };
+  nav.onCommitted.addListener(e => {
+    if (e.frameId !== 0) return;
+    if (restrictions.get(e.tabId)?.documentId !== e.documentId) restrictions.delete(e.tabId);
+    invalidate(e.tabId);
+  });
+  nav.onHistoryStateUpdated.addListener(onRoute);
+  nav.onReferenceFragmentUpdated.addListener(onRoute);
+
+  // Collect only fetch/XHR metadata for inspected main documents. Never headers,
+  // bodies, URL credentials, query strings or requests belonging to another page.
+  /** @type {chrome.webRequest.RequestFilter} */
+  const filter = { urls: ["http://*/*", "https://*/*"], types: ["xmlhttprequest","ping"] };
+  /** @param {chrome.webRequest.OnBeforeRequestDetails | chrome.webRequest.OnCompletedDetails | chrome.webRequest.OnErrorOccurredDetails} e
+   * @param {boolean} start */
+  function observe(e, start) {
+    const watch = watches.get(e.tabId);
+    if (!watch || watch.documentId !== e.documentId) return;
+    // Keep start order independently of the display window. Redirects reuse
+    // request IDs; a completion without a known start may predate observation.
+    const { requestId } = e;
+    const seq = watch.pending.get(requestId) ?? (start ? ++sequence : undefined);
+    if (seq === undefined) return;
+    watch.pending.delete(requestId);
+    if (start) {
+      watch.pending.set(requestId, seq);
+      trim(watch.pending, 128);
+    }
+    const url = new URL(e.url);
+    const status = "error" in e ? e.error : "statusCode" in e ? e.statusCode : "pending";
+    // Rate limiting is actionable even on a separate API origin. Foreign
+    // read-only 403s (e.g. metrics) remain visible in net, not a document lock.
+    if (status === 429 || (status === 403 &&
+        (url.origin === watch.origin || !["GET","HEAD","OPTIONS"].includes(e.method))))
+      restrictions.set(e.tabId, {documentId:watch.documentId, status});
+    // Show recent updates, but use the original start for session and action boundaries.
+    watch.log.delete(requestId);
+    watch.log.set(requestId, { seq, failure:typeof status === "number" && status >= 400 ? status : undefined, text: `#${requestId} ${e.method} ${status} ${short(url.origin + url.pathname, 180)}` });
+    const dropped = trim(watch.log, 40);
+    if (dropped) watch.droppedThrough = Math.max(watch.droppedThrough, dropped.seq);
+  }
+  api.webRequest.onBeforeRequest.addListener(e => { observe(e, true); return undefined; }, filter);
+  api.webRequest.onCompleted.addListener(e => {
+    if (e.type === "main_frame") {
+      if (e.tabId >= 0 && e.documentId && (e.statusCode === 403 || e.statusCode === 429))
+        restrictions.set(e.tabId,{documentId:e.documentId,status:e.statusCode});
+    } else observe(e, false);
+  }, {...filter, types:["main_frame","xmlhttprequest","ping"]});
+  api.webRequest.onErrorOccurred.addListener(e => observe(e, false), filter);
+
+  /** @param {number} id */
+  async function frame(id) {
+    const f = await api.webNavigation.getFrame({ tabId: id, frameId: 0 }).catch(() => null);
+    return f?.documentLifecycle === "active" && web(f.url) ? f : null;
+  }
+
+  /** @param {string} session @param {number} id @param {{documentId:string, url:string}} target */
+  function bind(session, id, { documentId, url }) {
+    for (const [key, h] of handles) {
+      if (h.session === session && h.id === id && h.documentId === documentId && h.url === url) return key;
+    }
+    const key = id + "-" + crypto.randomUUID().slice(0, 13);
+    handles.set(key, { session, id, documentId, url, revision: 0, inspecting: 0 });
+    trim(handles, 2048);
+    return key;
+  }
+
+  /** @param {Command} cmd */
+  async function list({ session, match, offset = 0, limit = 20 }) {
+    const all = (await api.tabs.query({})).filter(t => web(t.url) && matches(t.title + " " + t.url, match));
+    const items = all.slice(offset, offset + Math.min(limit, 100));
+    const lines = await Promise.all(items.map(async t => {
+      const f = t.id == null ? null : await frame(t.id);
+      const key = f && t.id != null && f.url === t.url && !t.pendingUrl ? bind(session, t.id, f) : "(unavailable)";
+      return `${key} w${t.windowId} ${short((t.title ?? "").replace(/\s+/g, " "), 100)} ${short(publicUrl(t.url ?? ""), 180)}`;
+    }));
+    if (offset + items.length < all.length) lines.push(`More: tabs offset=${offset + items.length}`);
+    return lines.join("\n") || "No matching web tabs.";
+  }
+
+  /** @param {Command} cmd */
+  async function open({ session, value = "", active = false }) {
+    if (!web(value) || !URL.canParse(value)) throw new Error("open needs an http(s) URL in value.");
+    const dest = new URL(value);
+    if (dest.username || dest.password) throw Error("Do not put credentials in URLs.");
+    const { id } = await api.tabs.create({ url: value, active });
+    if (id == null) throw new Error(stale);
+    for (let n = 0; n < 60; n++) {
+      const t = await api.tabs.get(id).catch(() => null);
+      if (!t) throw new Error(stale);
+      if (!t.pendingUrl && t.status === "complete") {
+        const f = await frame(id);
+        if (f && f.url === t.url) {
+          opened.set(id,session);
+          return `${bind(session, id, f)} ${short(publicUrl(f.url), 240)}`;
+        }
+      }
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw new Error(`Created tab ${id}, page not ready. Check tabs; do not open again.`);
+  }
+
+  /** @param {Command} cmd @returns {Promise<string>} */
+  const run = async cmd => {
+    const kind = validate(cmd);
+    const { session, tab = "" } = cmd;
+    if (kind === "list") return list(cmd);
+    if (kind === "open") return open(cmd);
+    // A read may resolve a unique URL in one round. Never resolve an action
+    // this way: the returned document handle is required even for activation.
+    if (cmd.op === "see" && web(tab)) {
+      const wanted = new URL(tab);
+      const candidates = (await api.tabs.query({})).filter(t => {
+        if (!t.url || !web(t.url)) return false;
+        const url = new URL(t.url);
+        if (!wanted.hash) url.hash = "";
+        if (!wanted.search) url.search = "";
+        return url.href === wanted.href;
+      });
+      const [t] = candidates;
+      if (candidates.length !== 1 || t.id === undefined || t.pendingUrl)
+        throw Error("Need exactly one settled tab at this URL. Use tabs.");
+      const f = await frame(t.id);
+      if (!f || f.url !== t.url) throw Error(stale);
+      const key = bind(session,t.id,f);
+      return key + "\n" + await run({...cmd,tab:key});
+    }
+    const h = handles.get(tab);
+    if (!h || h.session !== session) throw new Error(stale);
+    const { id, documentId, url } = h;
+    const epoch = connectionEpoch;
+    const write = kind === "write" || cmd.op === "close";
+    const pause = () => {
+      const block = restrictions.get(id);
+      return block?.documentId === documentId
+        ? "STOP: HTTP " + block.status + " observed; cause unknown. Preserve this page, no retries. Ask the user to check access and prior results."
+        : "";
+    };
+    const verify = async () => {
+      const [f, live] = await Promise.all([frame(id), api.tabs.get(id).catch(() => null)]);
+      if (!f || f.documentId !== documentId || f.url !== url || h !== handles.get(tab) ||
+          live?.url !== url || live.pendingUrl) throw new Error(stale);
+      if (write && pause()) throw Error(pause());
+    };
+    await verify();
+
+    if (kind === "log") {
+      const watch = watches.get(id);
+      const { since, action } = h;
+      if (watch?.documentId !== documentId || since === undefined)
+        throw new Error("Use see first to start observing this document.");
+      const rows = [...watch.log.values()].filter(r => r.seq > since && matches(r.text, cmd.match));
+      const limit = cmd.limit ?? 12;
+      const lines = rows.slice(-limit).map(r => action !== undefined && r.seq > action ? "+ " + r.text : r.text);
+      if (!lines.length) return watch.droppedThrough > since
+        ? "No matching fetch/XHR in retained history (truncated)." : "No matching fetch/XHR observed.";
+      if (action !== undefined) lines.unshift("Page traffic (+ started since last action began; cause unknown)");
+      if (watch.droppedThrough > since) lines.push("History truncated.");
+      if (rows.length > limit) lines.push(`Showing last ${limit} of ${rows.length} retained matches.`);
+      return lines.join("\n");
+    }
+
+    if (cmd.op === "close" && opened.get(id) !== session)
+      throw Error("Close only an unchanged document opened by this session.");
+    const exclusive = write || kind === "debug" || kind === "tab";
+    if (write) debug?.assertReady(id);
+    if (write && debug?.owner(id) && debug.owner(id) !== tab) throw Error("Another session is tracing this tab.");
+    if (write && h.since === undefined) throw new Error("Use see again before acting (new target or another session acted).");
+    if (busy.has(id) || (exclusive && h.inspecting > 0))
+      throw new Error("Tab busy. Verify state with see before continuing.");
+    if (write && h.needsCheck) throw Error("Previous action may have taken effect. Inspect the target or a complete unfiltered see before acting; do not repeat a submission.");
+    if (exclusive) busy.add(id);
+    if (write) {
+      h.action = sequence;
+      for (const other of handles.values()) {
+        if (other === h || other.id !== id) continue;
+        other.revision++;
+        other.snapshot = undefined;
+        other.since = other.action = undefined;
+      }
+    }
+    // A read already in flight must not re-enable an invalidated handle.
+    const revision = h.revision;
+    const start = sequence;
+    if (kind === "inspect") {
+      if (!cmd.prose && watches.get(id)?.documentId !== documentId) {
+        watches.set(id, { documentId, origin:new URL(url).origin, pending: new Map(), droppedThrough: start, log: new Map() });
+        trim(watches, 64);
+      }
+      h.inspecting++;
+    }
+    try {
+      if (cmd.op === "activate") {
+        const t = await api.tabs.update(id,{active:true});
+        await verify();
+        if (!t?.active) throw Error("Tab activation not confirmed.");
+        return "Active in its window.";
+      }
+      const target = {tabId:id,documentIds:[documentId]};
+      if (cmd.op === "close") {
+        const [gate] = await api.scripting.executeScript({
+          target, world:"ISOLATED", func:page, args:[{...cmd,expectedUrl:url}],
+        });
+        if (gate?.documentId !== documentId || !gate.result?.text) throw Error(gate?.result?.error || stale);
+        const [guard] = await api.scripting.executeScript({target,func:safeToClose});
+        if (guard?.documentId !== documentId || guard.result !== true)
+          throw Error("Possible draft or embedded page; not closed.");
+        await verify();
+        await api.tabs.remove(id);
+        if (await api.tabs.get(id).catch(()=>null)) throw Error("Close not confirmed; check tabs.");
+        return "Closed.";
+      }
+      const query = JSON.stringify([cmd.match??"",cmd.offset??0,cmd.limit??4000]);
+      const previous = h.snapshot;
+      if (cmd.op === "diff" && previous?.query !== query)
+        throw Error("Use see with the same match, offset and limit first.");
+      const rowDiff = cmd.op === "diff" && !!previous?.rows;
+      const rows = cmd.op === "rows" || rowDiff;
+      // A diff can omit the entire new row. Only an explicit read may
+      // consume the pending page-turn evidence.
+      const checkRef = rowDiff ? undefined : h.needsCheck;
+      let complete = false, stopped = false, checked = false;
+      /** @param {import("./protocol.js").InputPhase} [phase] */
+      const inject = async (phase) => {
+        // Chrome checks documentId on dispatch as well, closing the getFrame/navigation race.
+        const [injection] = await api.scripting.executeScript({
+          target,
+          world: "ISOLATED", func: page, args: [{ ...cmd, checkRef, phase, op:rows?"rows":cmd.op==="diff"?"see":cmd.op, session: tab + ":" + revision, expectedUrl: url }],
+        }).catch(() => { throw new Error(stale); });
+        const result = injection?.result;
+        if (injection?.documentId !== documentId || !result) throw new Error(stale);
+        if (handles.get(tab) !== h) {
+          // A synchronous history change can invalidate the handle before
+          // Chrome delivers the click receipt. Never transfer refs or inspect
+          // the destination automatically, even within the same document.
+          if (h.routed && cmd.op === "click" && !cmd.trusted && !result.error && result.text) {
+            const [f,live] = await Promise.all([frame(id),api.tabs.get(id).catch(()=>null)]);
+            // Routing already removed h, so disconnect cannot invalidate it again.
+            if (epoch === connectionEpoch && f?.documentId === documentId && live?.url === f.url && !live.pendingUrl &&
+                f.url !== url && new URL(f.url).origin === new URL(url).origin) {
+              if (result.text.includes("\nSTOP:")) return result.text;
+              return "Route changed. Click dispatched; outcome unknown. Do not repeat. Verify with see tab=" +
+                bind(session,id,f);
+            }
+          }
+          throw new Error(stale);
+        }
+        if (result.error) throw new Error(result.error);
+        if (typeof result.text !== "string") throw new Error(stale);
+        if ("checked" in result) {
+          complete = !!result.complete;
+          stopped = !!result.stopped;
+          checked = !!result.checked;
+        }
+        return result.text;
+      };
+      // Keep traffic available after uncertain dispatch. Only a fresh inspection
+      // may re-enable actions; no automatic replay after lost acknowledgements.
+      if (write) h.needsCheck = cmd.ref;
+      const text = kind === "debug" || cmd.trusted || cmd.op === "hover" || cmd.op === "drag"
+        ? await debug.run(id,tab,url,cmd,verify,inject)
+        : await inject();
+      if (write) {
+        if (!["click","press","upload"].includes(cmd.op)) h.needsCheck = undefined;
+        if (pause()) return text + "\n" + pause();
+      }
+      if (kind === "inspect") {
+        if (revision !== h.revision) throw new Error("Page changed while reading. Use see again.");
+        if (cmd.op === "see" && cmd.prose) return pause() || text;
+        h.since ??= start;
+        // Reconciliation is a read barrier, not proof of business success.
+        if (!stopped && (checked || (complete && !rows && cmd.op !== "near" && !cmd.match))) h.needsCheck = undefined;
+        if (cmd.op !== "near") h.snapshot = {query,text,rows};
+        const view = cmd.op === "diff" && previous ? changes(previous.text,text) : text;
+        if (stopped) return text;
+        if (pause()) return pause() + "\n" + view;
+        if (h.needsCheck) return view + "\nPrevious target not inspected; writes remain paused.";
+        if (cmd.op === "near" && h.action !== undefined) {
+          const since = h.action;
+          const failures = [...(watches.get(id)?.log.values() ?? [])]
+            .filter(r => r.seq > since && r.failure).map(r=>r.failure);
+          if (failures.length) return view + "\nHTTP " + failures.slice(-3).join(", ") +
+            " since action (cause unknown; net for details).";
+        }
+        return view;
+      }
+      return text;
+    } finally {
+      if (kind === "inspect") h.inspecting--;
+      if (exclusive) busy.delete(id);
+    }
+  };
+  function assertReloadable() {
+    if (restrictions.size) throw Error("Access restriction active. Preserve the page; reload refused.");
+    if ([...handles.values()].some(h => h.needsCheck))
+      throw Error("Unverified action. Inspect its outcome before reload; do not replay.");
+    debug?.assertReloadable();
+  }
+  return Object.assign(run, { assertReloadable, disconnect() {
+    connectionEpoch++;
+    for (const id of new Set([...handles.values()].map(h=>h.id))) invalidate(id);
+    opened.clear();
+    watches.clear();
+  }});
+}

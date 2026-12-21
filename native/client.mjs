@@ -1,0 +1,101 @@
+import { once } from "node:events";
+import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
+import { lstatSync, readdirSync, rmSync } from "node:fs";
+import { createConnection } from "node:net";
+import { join } from "node:path";
+import { frame, frames, isObject, replyLimit, requestLimit, timeout } from "./frames.mjs";
+import { privateDir } from "./paths.mjs";
+
+/** @import { Socket } from "node:net" */
+
+// Each Chrome host publishes a unique socket. Never choose between profiles,
+// and never send anything until discovery is complete.
+/** @param {AbortSignal} signal */
+async function findHost(signal) {
+  /** @type {Socket | undefined} */
+  let host;
+  try {
+    const dir = privateDir();
+    for (const file of readdirSync(dir)) {
+      if (!/^[a-f0-9]{12}\.sock$/.test(file)) continue;
+      const path = join(dir, file);
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      if (!stat) continue;
+      if (!stat.isSocket() || stat.uid !== process.getuid?.() || stat.mode & 0o077) {
+        throw Error("Unsafe pi-browse socket: " + path);
+      }
+      const socket = createConnection({ path, signal });
+      // A candidate can disconnect while we're still checking other hosts.
+      socket.on("error", () => {});
+      try {
+        await once(socket, "connect");
+      } catch (error) {
+        socket.destroy();
+        if (!isObject(error)) throw error;
+        if (error.code === "ENOENT") continue;
+        if (error.code !== "ECONNREFUSED") throw error;
+        // Published only after listen(), never reused, even after SIGKILL.
+        rmSync(path, { force: true });
+        continue;
+      }
+      if (host) {
+        socket.destroy();
+        throw Error("Multiple pi-browse profiles connected; enable the extension in just one");
+      }
+      host = socket;
+    }
+    return host;
+  } catch (error) {
+    host?.destroy();
+    if (isObject(error) && error.code === "ENOENT") return;
+    throw error;
+  }
+}
+
+/**
+ * @param {unknown} payload JSON value
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<unknown>}
+ */
+export async function request(payload, signal, prepare = true) {
+  signal?.throwIfAborted();
+  const deadline = Date.now() + timeout;
+  const timer = AbortSignal.timeout(timeout);
+  const stop = signal ? AbortSignal.any([signal, timer]) : timer;
+  const data = frame({ payload, deadline }, requestLimit - 64);
+  /** @type {Socket | undefined} */
+  let socket;
+  try {
+    socket = await findHost(stop);
+    stop.throwIfAborted();
+    if (!socket) {
+      if (!prepare || (process.env.PI_BROWSE_DIR && !process.env.PI_BROWSE_USER_DATA_DIR))
+        throw Error("Chrome not connected; check the configured Chrome user data directory and enable Pi Browse.");
+      // Prepare the user-level host registration once the tool is first used.
+      // No browser UI can be automated here; report the exact remaining step.
+      const installer = new URL("./install.mjs", import.meta.url);
+      const prepared = spawnSync(process.execPath, [fileURLToPath(installer), "--prepare"], { encoding: "utf8", timeout: 15_000 });
+      const output = prepared.stdout?.trim();
+      const detail = prepared.error?.message || prepared.stderr?.trim();
+      if (prepared.status !== 0) throw Error(`Chrome not connected; setup failed${detail ? `: ${detail}` : ""}`);
+      throw Error(`Chrome not connected.\n${output}`);
+    }
+    socket.write(data);
+    for await (const reply of frames(socket, replyLimit)) {
+      stop.throwIfAborted();
+      if (isObject(reply)) {
+        if (typeof reply.error === "string") throw Error(reply.error);
+        if (Object.hasOwn(reply, "value")) return reply.value;
+      }
+      throw Error("Invalid Chrome reply");
+    }
+    throw Error("Chrome disconnected; check the page before repeating the action");
+  } catch (error) {
+    if (timer.aborted) throw Error("Chrome request timed out; check the page before repeating the action");
+    signal?.throwIfAborted();
+    throw error;
+  } finally {
+    socket?.destroy();
+  }
+}

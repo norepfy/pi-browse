@@ -1,0 +1,762 @@
+// Serialized by executeScript into the document's ISOLATED world. Open shadows and same-origin frames;
+// visibility isn't hit testing, and DOM events aren't trusted keyboard/mouse input.
+// see pages the current snapshot (UTF-16 offsets); wait polls visible text and enabled control names, not drafts.
+// fill supports text-like fields, single selects and plain text in empty editing hosts.
+// press sends keydown/up with KeyboardEvent.key, not native defaults such as submit.
+// Unchanged nodes can still acquire new JS handlers. Always verify application effects.
+/** @param {import("./protocol.js").Command & {expectedUrl?:string, phase?:import("./protocol.js").InputPhase, checkRef?:string}} cmd */
+export async function page(cmd) {
+  // Native controls share a small optional surface; narrow to a concrete
+  // element before mutation. Types disappear when Chrome serializes page().
+  /** @typedef {HTMLElement & Partial<Pick<HTMLInputElement, "value"|"name"|"type"|"form"|"labels"|"alt"|"placeholder"|"checked"|"indeterminate"|"readOnly"|"required"|"validity"|"validationMessage"|"autocomplete">> & {href?:string}} Control
+   * @typedef {{key:string, root:Document|ShadowRoot, owner:HTMLFormElement|null, draft:string|boolean|undefined, ref:string, region:Element|null, regionKey:string, published:boolean, recheck?:boolean, partial?:{line:string, end:number}, fields:Control[]}} Entry
+   * @typedef {{session:string,ref:string,nav:WeakRef<HTMLElement>,table:WeakRef<HTMLTableElement>,rows:WeakSet<Element>,number:string,next:string}} Pager
+   * @typedef {{next:number, views:Map<string, WeakMap<Element, Entry>>, pager?:Pager, click?:{session:string,ref:string,count:number,controller:AbortController}}} State */
+  try {
+    const { op, ref, session, value, match = "", offset = 0, limit = 4000 } = cmd;
+    const samePage = () => cmd.expectedUrl === undefined || location.href === cmd.expectedUrl;
+    if (!samePage()) return { error: "Page URL changed; refresh tabs and see." };
+    if (op === "shot" && !ref) {
+      const hidden = document.hidden;
+      if (value !== "full") return {text:JSON.stringify({hidden})};
+      const root = document.scrollingElement;
+      if (!root) return {error:"Page dimensions unavailable."};
+      return {text:JSON.stringify({hidden,width:root.scrollWidth,height:root.scrollHeight,dpr:window.devicePixelRatio})};
+    }
+    // instanceof against the top realm fails in same-origin subframes.
+    /** @param {Node|null|undefined} node @returns {node is HTMLElement} */
+    const html = node => !!node && node instanceof (node.ownerDocument?.defaultView?.HTMLElement ?? HTMLElement);
+    /** @param {Node} node @returns {node is Text} */
+    const isText = node => node.nodeType === 3;
+    /** @template {keyof HTMLElementTagNameMap} K
+     * @param {Element} node @param {K} tag @returns {node is HTMLElementTagNameMap[K]} */
+    const is = (node, tag) => node.localName === tag;
+    /** @param {Element} el */
+    const rootOf = el => /** @type {Document|ShadowRoot} */ (el.getRootNode());
+    /** @param {Element} el */
+    function connected(el) {
+      while (el.isConnected) {
+        const root = rootOf(el);
+        if ("host" in root) el = root.host;
+        else if (root === document) return true;
+        else {
+          const frame = root.defaultView?.frameElement;
+          if (!frame || !is(frame,"iframe") || frame.contentDocument !== root) return false;
+          el = frame;
+        }
+        if (!visible(el)) return false;
+      }
+      return false;
+    }
+    const controls = '[draggable=true],a[href],button,input,textarea,select,summary,[onclick],[tabindex]:not([tabindex="-1"]),' +
+      '[contenteditable]:not([contenteditable=false]),[role=button],[role=link],[role=tab],[role=checkbox],' +
+      '[role=radio],[role=switch],[role=menuitem],[role=option],[role=combobox],[role=textbox]';
+    /** @param {string|null|undefined} s */
+    const clean = s => (s || "").replace(/\s+/g, " ").trim();
+    const needle = clean(match).toLowerCase();
+    /** @param {string} s */
+    const matches = s => cmd.prose || op === "rows" || s.toLowerCase().includes(needle);
+    const records = "tr,li,article,[role=row],[role=listitem]";
+    // Numeric identifiers must not select a longer number (e.g. 10 vs 100).
+    /** @param {HTMLElement} row */
+    function recordMatch(row) {
+      const s = clean(row.innerText).toLowerCase();
+      for (let i = s.indexOf(needle); i !== -1; i = s.indexOf(needle,i+1)) {
+        if (/^\d/.test(needle) && /\d/.test(s[i-1] ?? "")) continue;
+        if (/\d$/.test(needle) && /\d/.test(s[i+needle.length] ?? "")) continue;
+        return true;
+      }
+      return false;
+    }
+    /** @param {number} ms */
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+    // Never write refs into page markup. A replacement (even a clone) has no
+    // entry. IDs are unique across sessions and never recycled in this document.
+    const doc = /** @type {Document & {[k:symbol]:State}} */ (document);
+    /** @type {State} */
+    const state = doc[Symbol.for("pi-browse")] ??= { next: 1, views: new Map() };
+    // The worker changes the view key after another session acts. Re-reading
+    // even one unrelated line must not revive references from the old view.
+    /** @type {WeakMap<Element, Entry>} */
+    const nodes = state.views.get(session) ?? new WeakMap();
+    state.views.set(session, nodes);
+    const oldest = state.views.keys().next().value;
+    if (oldest !== undefined && state.views.size > 64) state.views.delete(oldest);
+    /** @param {Control} el */
+    function name(el) {
+      const ids = el.getAttribute("aria-labelledby")?.split(/\s+/) || [];
+      const button = is(el,"input") && /^(submit|button|reset)$/.test(el.type);
+      const text = el.matches("input,textarea,select") || el.isContentEditable || el.querySelector(controls)
+        ? "" : clean(el.innerText);
+      const label = clean(ids.map(id => rootOf(el).getElementById(id)?.textContent).join(" ")) ||
+        clean(el.getAttribute("aria-label")) ||
+        clean(Array.from(el.labels || [], l => l.innerText.replace(el.innerText, "")).join(" "));
+      if (label && text && label !== text) return label + " " + text;
+      return label || text || clean(button ? el.value : el.alt || el.placeholder || el.title || el.name || el.id);
+    }
+    // A native control's null form (e.g. unmatched form=) is authoritative.
+    // Only controls without a form property use their surrounding form.
+    /** @param {Control} el */
+    const owner = el => el.form === undefined ? el.closest("form") : el.form;
+    /** @param {Control} el */
+    const region = el => el.closest("details," + records);
+    /** @param {Element|null} el */
+    const regionKey = el => JSON.stringify(el && ["id","data-key","data-id","aria-rowindex"].map(k=>el.getAttribute(k)));
+    /** @param {Control} el */
+    function identity(el, label = name(el)) {
+      const row = el.closest(records);
+      // fill accepts labels and values. Bind both, including unselected options;
+      // selecting an existing option changes only the draft, not this mapping.
+      const options = is(el,"select")
+        ? Array.from(el.options, o => [o.value, o.label, o.matches(":disabled")]) : null;
+      return JSON.stringify([el.ownerDocument.URL, el.localName, el.type, el.id, el.name, el.href, el.getAttribute("role"),
+        label, options, owner(el)?.action, el.getAttribute("formaction"), el.getAttribute("aria-controls"), el.getAttribute("aria-current"),
+        html(row) ? [row.id, row.dataset.id, row.dataset.key, row.getAttribute("aria-rowindex"), row.innerText] : null,
+        el.checked, el.indeterminate, el.getAttribute("aria-checked"), el.getAttribute("aria-pressed")]);
+    }
+    /** @param {Control} el @param {Entry|undefined} entry */
+    function sameControl(el, entry, key = identity(el)) {
+      return entry?.key === key && sameRegion(el,entry);
+    }
+    /** @param {Control} el @param {Entry} entry */
+    function sameRegion(el, entry) {
+      const box = region(el);
+      return entry.root === rootOf(el) && entry.owner === owner(el) &&
+        entry.region === box && entry.regionKey === regionKey(box);
+    }
+    // Don't cache passwords. For those fields only an empty/nonempty change is detectable.
+    /** @param {Control} el */
+    const password = el => el.type === "password" || /^(new|current)-password$/.test(el.autocomplete ?? "");
+    /** @param {HTMLElement} el */
+    const editingHost = el => el.isContentEditable && !el.parentElement?.isContentEditable;
+    /** @param {Control} el */
+    function draft(el) {
+      if (is(el,"select")) return JSON.stringify(Array.from(el.selectedOptions, o => o.index));
+      if (password(el)) return Boolean(el.value);
+      return editingHost(el) ? el.innerHTML : el.value;
+    }
+    /** @param {Control} el @param {string} label */
+    function reference(el, label) {
+      const key = identity(el, label);
+      const old = nodes.get(el);
+      const value = draft(el);
+      if (old && sameControl(el, old, key) && old.draft === value) return old.ref;
+      const box = region(el);
+      const id = "r" + state.next++;
+      nodes.set(el, { key, root:rootOf(el), owner: owner(el), region:box, regionKey:regionKey(box), recheck:old?.recheck, draft: value, ref: id, published: false, fields: [] });
+      return id;
+    }
+    /** @param {Element} el */
+    const disabled = el => el.matches(":disabled") || el.closest('[inert],[aria-disabled=true]');
+    /** @param {Control} el */
+    const readonly = el => el.readOnly || el.getAttribute("aria-readonly") === "true";
+    /** @param {Element} el */
+    const visible = el => el.checkVisibility({ checkVisibilityCSS: true, checkOpacity: true });
+    /** @type {Map<HTMLFormElement, Control[]>} */
+    const formFields = new Map();
+    // Native form ownership includes controls outside the form with form=.
+    // Compare live controls, not FormData (which can trigger page listeners).
+    /** @param {Control} el */
+    function fields(el) {
+      const form = owner(el);
+      if (!form) return [];
+      const known = formFields.get(form);
+      if (known) return known;
+      const live = Array.from(form.elements).filter(node => html(node))
+        .filter(node => node.matches("input,textarea,select") && visible(node) && !disabled(node));
+      // Editing hosts aren't in form.elements, but submit handlers can read them.
+      for (const node of form.querySelectorAll("[contenteditable]")) {
+        if (html(node) && editingHost(node) && visible(node) && !disabled(node)) live.push(node);
+      }
+      formFields.set(form, live);
+      return live;
+    }
+    /** @param {Control} el */
+    function observed(el) {
+      const entry = nodes.get(el);
+      return entry?.published && sameControl(el, entry) && entry.draft === draft(el);
+    }
+    /** @param {Control} el */
+    function formCurrent(el) {
+      const previous = nodes.get(el)?.fields;
+      if (!previous) return false;
+      formFields.clear(); // focus handlers may have changed the form
+      const live = fields(el);
+      return previous.length === live.length &&
+        live.every((field, i) => previous[i] === field && observed(field));
+    }
+    /** @param {Element} line */
+    function emptyLine(line) {
+      const br = line.firstElementChild;
+      return !line.hasChildNodes() || (line.childNodes.length === 1 && br?.matches("br") &&
+        br.getAttributeNames().every(name => name === "class"));
+    }
+    /** @param {HTMLElement} el */
+    function emptyEditor(el) {
+      const block = el.firstElementChild;
+      return emptyLine(el) || (el.childNodes.length === 1 && block?.matches("p,div") &&
+        !block.hasAttributes() && emptyLine(block));
+    }
+    // Chrome inserts a paragraph per line in editors like Quill. innerText
+    // adds paragraph spacing, and an empty paragraph uses a placeholder <br>.
+    /** @param {HTMLElement} el */
+    function editorText(el) {
+      if (emptyLine(el)) return "";
+      const lines = [];
+      for (const node of el.childNodes) {
+        if (!lines.length && isText(node)) lines.push(node.data);
+        else if (html(node) && node.matches("p,div") && visible(node))
+          lines.push(emptyLine(node) ? "" : node.innerText);
+        else return el.innerText;
+      }
+      return lines.join("\n");
+    }
+    /** @param {Control} el @param {string} label */
+    function describe(el, label) {
+      const input = is(el,"input");
+      const kind = el.getAttribute("role") || (input ? el.type : el.localName === "a" ? "link" : el.localName);
+      const parts = [`[${reference(el, label)}]`, kind, label];
+      if (el.matches("input:is([type=checkbox],[type=radio])")) {
+        parts.push(el.indeterminate ? "mixed" : el.checked ? "checked" : "unchecked");
+      } else if (is(el,"select")) {
+        parts.push(JSON.stringify(Array.from(el.selectedOptions, o => o.label).join(", ")));
+        parts.push("options:" + Array.from(el.options, o => o.label).join("|"));
+      } else if (is(el,"input") && el.type==="file") {
+        parts.push(el.files?.length ? "selected" : "empty");
+      } else if (password(el)) {
+        parts.push(el.value ? "••••" : "empty");
+      } else if (el.localName === "textarea" || (input && !/^(submit|button|reset|image|file)$/.test(el.type))) {
+        parts.push(JSON.stringify(el.value));
+      } else if (el.isContentEditable) {
+        parts.push(JSON.stringify(editorText(el)));
+      }
+      if (disabled(el)) parts.push("disabled");
+      if (readonly(el)) parts.push("readonly");
+      if (is(el,"summary") && el.parentElement instanceof HTMLDetailsElement)
+        parts.push(el.parentElement.open ? "expanded" : "collapsed");
+      if (el.required) parts.push("required");
+      for (const attr of ["checked", "selected", "pressed", "expanded", "invalid"]) {
+        if (el.hasAttribute("aria-" + attr)) parts.push(attr + "=" + el.getAttribute("aria-" + attr));
+      }
+      if (el.matches(":user-invalid") || el.validity?.customError)
+        parts.push(password(el) ? "invalid" : clean(el.validationMessage));
+      return parts.filter(Boolean).join(" ");
+    }
+
+    /** @param {string|undefined} id @param {Document|ShadowRoot} root @returns {HTMLElement|undefined} */
+    function find(id, root = document) {
+      if (!id) return;
+      for (const node of root.querySelectorAll("*")) {
+        if (nodes.get(node)?.ref === id && html(node) && node.matches(controls)) return node;
+        const child = node.shadowRoot ?? (is(node,"iframe") ? node.contentDocument : null);
+        if (child) {
+          const found = find(id,child);
+          if (found) return found;
+        }
+      }
+    }
+    // Only inspect visible challenge UI and short status headings, not arbitrary
+    // prose, chat history or editor contents. Check again at action dispatch.
+    function restriction() {
+      const denied = /^(?:403 forbidden|429 too many requests|access denied|too many requests|verify (?:that )?you(?:'re| are) (?:a )?human|访问被拒绝|请求过于频繁|请完成人机验证|请完成安全验证)(?:[.!。！:：\s]|$)/i;
+      /** @param {Document|ShadowRoot} root @returns {boolean} */
+      function blocked(root) {
+        for (const node of root.querySelectorAll("*")) {
+          if (!html(node)) continue;
+          if (!node.shadowRoot && !node.matches("iframe,input,[data-sitekey],h1,[role=alert],[role=alertdialog],dialog[open]")) continue;
+          if (!visible(node)) continue;
+          if (node.shadowRoot && blocked(node.shadowRoot)) return true;
+          if (is(node,"iframe")) {
+            if (/captcha|turnstile|人机验证/i.test(node.title) && node.clientHeight > 40) return true;
+            if (node.contentDocument && blocked(node.contentDocument)) return true;
+          }
+          if (node.matches('input[name*="captcha" i],input[autocomplete="one-time-code"],[data-sitekey]:not([data-size=invisible])')) return true;
+          if (node.matches('h1,[role=alert],[role=alertdialog],dialog[open]') && !node.isContentEditable &&
+              denied.test(clean(node.innerText))) return true;
+        }
+        return false;
+      }
+      return denied.test(clean(document.title)) || blocked(document);
+    }
+    const halt = "STOP: possible access restriction or verification. Leave the page intact; ask the user to check it. Do not retry.";
+    const confirm = cmd.phase === "confirm";
+    const blocked = op !== "see" && op !== "rows" && op !== "near" && restriction();
+    if (blocked && !(confirm && op === "fill")) return {error:halt};
+    // Preserve the receipt so batch records this step but sends no further input.
+    /** @param {string} text */
+    function afterInput(text) {
+      const stopped = confirm ? blocked : restriction();
+      return {text: stopped ? text + "\n" + halt : text};
+    }
+
+    // The target may have disappeared in its click handler. Retain only a
+    // short-lived receipt in the isolated document, never page markup/events.
+    if (confirm && op === "click") {
+      const receipt = state.click;
+      if (receipt && receipt.session === session && receipt.ref === ref) {
+        receipt.controller.abort();
+        delete state.click;
+        if (receipt.count === 1) return {text:"Trusted click observed; effect unknown. Verify with see."};
+      }
+      return {error:"Trusted click not confirmed. Effect unknown; inspect with see, do not replay."};
+    }
+
+    if (op === "close") return {text:"No visible verification prompt."};
+    const waitingControl = op === "wait" && value === "control";
+    let checked = false, controlFound = false, newRow = false;
+    const pager = state.pager?.session === session && state.pager.ref === cmd.checkRef ? state.pager : undefined;
+    /** @param {Control} [anchor] */
+    function snapshot(anchor) {
+      const prose = op === "see" && cmd.prose;
+      const reading = !prose && (op === "see" || op === "rows" || op === "near");
+      /** @type {string[]} */
+      const lines = [], feedback = [];
+      /** @type {Map<number, Control>} */
+      const candidates = new Map();
+      /** @type {Control|undefined} */
+      let previousTarget;
+      let line = "";
+      function flush() {
+        const s = clean(line);
+        if (s && matches(s)) lines.push(s);
+        line = "";
+      }
+      /** @param {Control} el */
+      function walk(el, inRecord = false) {
+        if (controlFound || el.matches("script,style,noscript,template")) return;
+        if (anchor && el !== anchor) {
+          // Stay inside this one record, even for nested lists and shared
+          // forms. Never expand a nearby read into prefilled drafts.
+          if (el.matches(records) && el !== region(anchor)) return;
+          if (el.matches("iframe,frame,[contenteditable]")) return;
+          if (el.matches("textarea,select,input:not([type=button],[type=submit],[type=reset])") &&
+              (el.value || el.checked) && !observed(el)) return;
+        }
+        // Read rendered text nodes, never control labels/values. Focusable
+        // containers (including code viewers) are not necessarily inputs.
+        if (prose && el.matches("button,[role=button],[role=textbox],[role=searchbox],[role=combobox],[role=spinbutton]")) return;
+        const display = getComputedStyle(el).display;
+        if (display !== "contents" && !visible(el)) return;
+        if (waitingControl && el.matches(controls)) {
+          // Never call describe/reference while waiting: detecting a control
+          // must neither reveal its value nor authorize an unseen write.
+          if (!disabled(el) && visible(el) && matches(name(el))) controlFound = true;
+        }
+        if (!reading && (el.matches("input,textarea,select") || el.isContentEditable)) return;
+        const record = op === "rows" && el.matches(records);
+        if (record) {
+          flush();
+          inRecord = recordMatch(el);
+          if (inRecord) {
+            if (pager && is(el,"tr") && el.parentElement?.localName === "tbody" &&
+                el.closest("table") === pager.table.deref() && !pager.rows.has(el)) newRow = true;
+            const index = el.getAttribute("aria-rowindex") ?? (is(el,"tr") ? el.rowIndex + 1 : null);
+            lines.push(index === null ? "— record —" : "— row " + index + " —");
+          }
+        }
+        const include = op !== "rows" || inRecord;
+        // Surface explicit feedback even when it follows thousands of list rows.
+        if (include && !prose && op === "see" && el.matches("output,[role=alert],[role=status]") && !el.querySelector(controls)) {
+          const message = clean(el.innerText);
+          if (message && matches(message)) feedback.push(message);
+          return;
+        }
+        const control = include && reading && el.matches(controls);
+        const block = control || el.localName === "br" || !display.startsWith("inline") && display !== "contents";
+        if (control) {
+          const label = name(el);
+          if (clean(line) === label && el.labels?.length) line = "";
+          flush();
+          // describe can rotate the ref when a draft or control changes.
+          // Only the original node, not a neighbouring timer, counts as seen.
+          if (cmd.checkRef && nodes.get(el)?.ref === cmd.checkRef) previousTarget = el;
+          const description = describe(el, label);
+          if (matches(description)) {
+            candidates.set(lines.length, el);
+            lines.push(description);
+          }
+          if (el.matches("input,textarea,select") || (!el.shadowRoot && !el.querySelector(controls) && !is(el,"iframe"))) return;
+        } else if (block) flush();
+        if (include && (reading || prose) && el.matches("h1,h2,h3,h4,h5,h6,[role=heading]")) line += "# ";
+        const closed = is(el,"details") && !el.open;
+        if (is(el,"iframe")) {
+          const body = el.contentDocument?.body;
+          if (body) walk(body, inRecord);
+          return;
+        }
+        const children = is(el,"slot") && el.assignedNodes().length ? el.assignedNodes({flatten:true})
+          : (el.shadowRoot ?? el).childNodes;
+        for (const node of children) {
+          if (closed && !(html(node) && node.localName === "summary")) continue;
+          if (include && !waitingControl && isText(node)) line += node.data;
+          else if (html(node)) walk(node, inRecord);
+        }
+        if (block) flush();
+      }
+      const title = clean(document.title);
+      if (op === "see" && title && matches(title)) feedback.push(title);
+      if (anchor) {
+        const prior = nodes.get(anchor);
+        if (anchor.matches("input,select,textarea,[contenteditable]") && !observed(anchor))
+          throw Error("Field changed.");
+        const box = region(anchor);
+        if (!prior?.published || !connected(anchor) || !visible(anchor) || !sameRegion(anchor,prior))
+          throw Error("Target region changed.");
+        // Read the addressed record or disclosure, never adjacent rows or a
+        // whole parent form. Outside a record, only surface form feedback.
+        if (html(box) && (is(box,"details") || box.id || box.hasAttribute("data-key") || box.hasAttribute("data-id"))) {
+          walk(box);
+        } else {
+          walk(anchor);
+          // A neighboring disclosure may contain a receipt or diagnostics.
+          // Expose only its visible summary, never its collapsed contents.
+          const sibling = !box ? (prior.owner ?? anchor).nextElementSibling : null;
+          const summary = sibling?.matches("details:not([open])") && sibling.querySelector(":scope > summary");
+          if (summary && html(summary)) walk(summary);
+          for (const status of prior.owner?.querySelectorAll("output,[role=alert],[role=status]") ?? []) {
+            if (html(status) && region(status) === box && visible(status) &&
+                !status.querySelector(controls + "," + records) && !status.matches(controls)) {
+              const message = clean(status.innerText);
+              if (message && matches(message)) feedback.push(message);
+            }
+          }
+        }
+      } else if (document.body) walk(document.body);
+      flush();
+      if (prose && needle) {
+        // Search rendered prose before paging. Bound the context on both sides:
+        // a single code block may be longer than the entire transport window.
+        const text = feedback.concat(lines).join("\n");
+        // Index the original string: case-folding can change UTF-16 length.
+        const literal = clean(match).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        let result = "", end = 0;
+        for (const hit of text.matchAll(new RegExp(literal, "giu"))) {
+          const i = hit.index;
+          const start = Math.max(end, i-360);
+          if (start > end) result += (end ? "\n" : "") + "…";
+          end = Math.min(text.length, i+hit[0].length+1100);
+          result += text.slice(start,end);
+          if (result.length > offset+limit) break;
+        }
+        if (end && end < text.length) result += "…";
+        return result || "(no matching prose)";
+      }
+      // Accumulate only a contiguous prefix of the same control line. A gap,
+      // changed description or new draft cannot authorize an unseen suffix.
+      let pos = feedback.reduce((sum, s) => sum + s.length + 1, 0);
+      for (const [index, line] of lines.entries()) {
+        if (pos >= offset + limit) break;
+        const el = candidates.get(index);
+        if (el && pos + line.length > offset) {
+          const entry = nodes.get(el);
+          if (!entry) throw Error("Control disappeared");
+          const prefix = entry.partial?.line === line ? entry.partial.end : 0;
+          const end = offset + limit - pos;
+          if (offset <= pos + prefix && end > prefix) {
+            if (end >= line.length) {
+              entry.published = true;
+              // An automatic readback may show NEW controls, but cannot
+              // re-arm the clicked control itself for a second submission.
+              if (!anchor) entry.recheck = false;
+              else if (el === previousTarget) entry.recheck = true;
+              if (el === previousTarget) checked = true;
+              entry.fields = fields(el);
+              entry.partial = undefined;
+            } else entry.partial = { line, end };
+          }
+        }
+        pos += line.length + 1;
+      }
+      return feedback.concat(lines).join("\n");
+    }
+    // A pager can replace all of its buttons on each turn. Only inspect a
+    // numeric marker on the original navigation landmark and original table.
+    /** @param {HTMLElement} nav @param {Element} table */
+    function pageNumber(nav, table) {
+      if (!connected(nav) || !visible(nav) || !connected(table) || !visible(table)) return;
+      const markers = nav.querySelectorAll('[aria-current="page"]');
+      const marker = markers[0];
+      if (markers.length !== 1 || !html(marker) || !visible(marker) || marker.childElementCount ||
+          !is(marker,"button") || marker.type !== "button" || marker.form || marker.isContentEditable ||
+          marker.closest("nav") !== nav || marker.ariaControlsElements?.length !== 1 ||
+          marker.ariaControlsElements[0] !== table) return;
+      const n = marker.innerText.trim();
+      if (/^[1-9]\d{0,8}$/.test(n)) return n;
+    }
+    /** @param {Pager} prior */
+    function currentPage(prior) {
+      const nav = prior.nav.deref(), table = prior.table.deref();
+      return nav && table && pageNumber(nav,table) === prior.next;
+    }
+    if (op === "see" || op === "rows" || op === "near") {
+      if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 20000)
+        return { error: "Use offset >= 0 and limit 1..20000." };
+      if (op === "near" && restriction()) return {text:halt, checked:false, stopped:true, complete:false};
+      const anchor = op === "near" ? find(ref) : undefined;
+      if (op === "near" && !anchor) {
+        if (pager && pager.ref === ref && !needle && !offset) {
+          const text = "Page marker: " + pager.number + " → " + pager.next + ".";
+          if (currentPage(pager) && text.length <= limit)
+            return {text,checked:false,stopped:false,complete:false};
+          delete state.pager;
+        }
+        return {error:"Original control unavailable. Use see."};
+      }
+      const all = snapshot(anchor);
+      const end = offset + limit;
+      const more = end < all.length ? `\n… more: ${op} offset=${end}${needle ? " (same match)" : ""}` : "";
+      const slice = all.slice(offset,end) + more || (all ? "(end)" : needle ? "(no match)" : "(empty)");
+      const stopped = restriction();
+      const complete = offset === 0 && !more;
+      // A marker alone cannot authorize anything. Require a complete explicit
+      // inspection of a newly rendered row of that same table, once.
+      if (pager && op === "rows") {
+        delete state.pager;
+        if (!stopped && complete && newRow && currentPage(pager)) checked = true;
+      }
+      return { text: stopped ? halt + "\n" + slice : slice, checked, stopped, complete };
+    }
+    if (op === "wait") {
+      if (!needle) return { error: "wait requires match." };
+      const until = Date.now() + 5000;
+      do {
+        if (!samePage()) return { error: "Page changed during wait." };
+        if (restriction()) return {error:halt};
+        const text = snapshot();
+        if (controlFound) return { text: "Visible enabled control found." };
+        if (text) return { text: "Text found." };
+        await sleep(250);
+      } while (Date.now() < until);
+      return { error: waitingControl ? "Timed out waiting for visible enabled control." : "Timed out waiting for text." };
+    }
+
+    const el = find(ref);
+    if (!html(el)) return { error: blocked ? halt : "Unknown ref; use see." };
+    const entry = nodes.get(el);
+    const current = () => connected(el) && samePage() && visible(el) &&
+      sameControl(el, entry);
+    if (confirm) {
+      if (op !== "fill" || !cmd.trusted || !entry?.published || !current() ||
+          !(is(el,"input") || is(el,"textarea")) || el.value !== value)
+        return {error:blocked ? halt : "Trusted fill not confirmed. Use see before continuing."};
+      entry.draft = draft(el);
+      return afterInput("Field value verified.");
+    }
+    if (!entry?.published || !current() || entry.draft !== draft(el)) return { error: "Unknown, hidden or stale ref; use see." };
+    if (op === "shot") {
+      const r = el.getBoundingClientRect();
+      if (el.ownerDocument !== document || window.visualViewport?.scale !== 1 ||
+          r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight ||
+          r.width < 1 || r.height < 1)
+        return {error:"Need a control fully inside the main viewport."};
+      // Sample inside the edges as well as the centre, including overlays
+      // above a shadow host. This is a crop, not a redaction boundary.
+      for (const dx of [0.1,0.5,0.9]) for (const dy of [0.1,0.5,0.9]) {
+        const x = r.left+r.width*dx, y = r.top+r.height*dy;
+        let node = el;
+        for (;;) {
+          const root = rootOf(node);
+          const hit = root.elementFromPoint(x,y);
+          if (!hit || !node.contains(hit)) return {error:"Covered target. Inspect with see."};
+          if (!("host" in root)) break;
+          if (!html(root.host)) return {error:"Unsupported shadow host."};
+          node = root.host;
+        }
+      }
+      return {text:JSON.stringify({hidden:document.hidden,x:r.left+scrollX,y:r.top+scrollY,
+        width:r.width,height:r.height,dpr:devicePixelRatio,scrollX,scrollY})};
+    }
+    if (entry.recheck) return {error:"Already dispatched. Inspect with see or rows before acting again; do not repeat a submission."};
+    if (disabled(el)) return { error: "Control disabled." };
+    const changed = { error: "Form changed or fields not observed. Read the form with see before acting." };
+    if (op === "scroll") {
+      const dy = Number(value);
+      if (!Number.isInteger(dy) || !dy || Math.abs(dy)>10000) return {error:"Use ±1..10000 pixels."};
+      let scroller = /** @type {Element|null} */ (el);
+      while (scroller && !(scroller.scrollHeight > scroller.clientHeight &&
+        /auto|scroll/.test(getComputedStyle(scroller).overflowY))) {
+        const parent = scroller.assignedSlot ?? scroller.parentElement;
+        if (parent) scroller = parent;
+        else {
+          const root = rootOf(scroller);
+          scroller = "host" in root ? root.host : null;
+        }
+      }
+      scroller ??= el.ownerDocument.scrollingElement;
+      if (!scroller) return {error:"No scroll target."};
+      const before = scroller.scrollTop;
+      scroller.scrollBy({top:dy,behavior:"instant"});
+      return {text:"Scrolled " + (scroller.scrollTop-before) + "px; verify loaded content."};
+    }
+    if (op === "upload") {
+      if (!is(el,"input") || el.type!=="file" || el.files?.length || !value || typeof cmd.file !== "string")
+        return {error:"Need an empty file input and one staged file."};
+      const transfer = new DataTransfer();
+      const bytes = Uint8Array.from(atob(cmd.file), c=>c.charCodeAt(0));
+      transfer.items.add(new File([bytes],value));
+      el.files = transfer.files;
+      el.dispatchEvent(new Event("input",{bubbles:true,composed:true}));
+      if (current()) el.dispatchEvent(new Event("change",{bubbles:true}));
+      if (!current() || el.files?.[0]?.name !== value || el.files[0].size !== bytes.length)
+        return {error:"File selection not confirmed; check page before retrying."};
+      return {text:"File selected; server upload not confirmed."};
+    }
+    if (cmd.trusted || op === "hover" || op === "drag") {
+      /** @param {HTMLElement} node */
+      function point(node) {
+        if (!connected(node) || !observed(node) || disabled(node)) throw Error("Stale target.");
+        const r = node.getBoundingClientRect();
+        let x = r.left+r.width/2, y = r.top+r.height/2;
+        for (;;) {
+          const root = rootOf(node);
+          const hit = root.elementFromPoint(x,y);
+          if (!hit || (hit !== node && (!node.contains(hit) || hit.closest(controls) !== node)))
+            return undefined;
+          if ("host" in root) {
+            if (!html(root.host)) throw Error();
+            node = root.host;
+          } else if (root === document) return {x,y};
+          else {
+            const frame = root.defaultView?.frameElement;
+            if (!html(frame) || getComputedStyle(frame).transform !== "none") throw Error();
+            const box = frame.getBoundingClientRect();
+            x += box.left + frame.clientLeft;
+            y += box.top + frame.clientTop;
+            node = frame;
+          }
+        }
+      }
+      if ((op === "click" || op === "press") && !formCurrent(el)) return changed;
+      const keyboard = op === "press" || op === "fill";
+      if (keyboard) {
+        if (op === "fill" && (readonly(el) || !(is(el,"textarea") ||
+            is(el,"input") && /^(text|search|tel|url)$/.test(el.type))))
+          return {error:"Trusted fill requires a writable text field."};
+        el.focus();
+        if (!current() || !observed(el) || rootOf(el).activeElement !== el || disabled(el) ||
+            (op === "press" && !formCurrent(el))) return changed;
+        if (op === "fill" && (is(el,"textarea") || is(el,"input"))) {
+          el.select();
+          if (el.selectionStart !== 0 || el.selectionEnd !== el.value.length) return changed;
+        }
+      }
+      const start = point(el);
+      if (!start) return {error:"Covered target. Inspect the page with see."};
+      if (cmd.phase === "armClick" && op === "click" && ref) {
+        state.click?.controller.abort();
+        const controller = new AbortController();
+        const receipt = state.click = {session,ref,count:0,controller};
+        el.addEventListener("click", event => { if (event.isTrusted) receipt.count++; }, {
+          capture:true, signal:AbortSignal.any([controller.signal,AbortSignal.timeout(10_000)])
+        });
+      }
+      if (op === "drag") {
+        const to = find(value);
+        if (!to) return {error:"Use target ref as value."};
+        const end = point(to);
+        if (!end) return {error:"Covered drop target. Inspect the page with see."};
+        return {text:JSON.stringify({...start,toX:end.x,toY:end.y,hidden:document.hidden})};
+      }
+      return {text:JSON.stringify({...start,hidden:document.hidden,focused:keyboard && rootOf(el).activeElement === el})};
+    }
+    if (op === "click") {
+      if (!formCurrent(el)) return changed;
+      /** @type {{event?:MouseEvent}} */
+      const captureResult = {};
+      delete state.pager;
+      const nav = is(el,"button") && el.type === "button" && !el.form && el.matches('[role="link"]')
+        ? el.closest("nav") : null;
+      const target = nav && el.ariaControlsElements?.length === 1 ? el.ariaControlsElements[0] : null;
+      const table = target && is(target,"table") ? target : null;
+      const number = nav && table && pageNumber(nav,table);
+      const rows = number && table && new WeakSet(table.rows);
+      /** @param {MouseEvent} e */
+      const capture = e => { captureResult.event = e; };
+      el.addEventListener("click", capture, true);
+      try { el.click(); } finally { el.removeEventListener("click", capture, true); }
+      const { event } = captureResult;
+      if (!event) return { error: "Click not observed; check with see before retrying." };
+      // Let queued microtasks update verification UI without waiting through navigation.
+      await Promise.resolve();
+      if (!el.isConnected) {
+        nodes.delete(el);
+        if (number && nav && table && rows && ref) {
+          const next = pageNumber(nav,table);
+          if (next && next !== number) {
+            state.views.delete(session);
+            state.pager = {session,ref,nav:new WeakRef(nav),table:new WeakRef(table),rows,number,next};
+          }
+        }
+      }
+      return afterInput(`Click dispatched${event.defaultPrevented ? " (default prevented)" : ""}; verify with see.`);
+    }
+
+    if (typeof value !== "string") return { error: "Missing value." };
+    if (op === "fill" && readonly(el)) return { error: "Control readonly." };
+    const fillable = is(el,"textarea") || is(el,"select") ||
+      (is(el,"input") && /^(text|search|url|email|tel|password|number|date|time|datetime-local|month|week)$/.test(el.type));
+    const editor = editingHost(el);
+    if (op !== "press" && (op !== "fill" || !(fillable || editor)))
+      return { error: "Fill needs a text field, single select or empty editor." };
+    if (op === "press" && !formCurrent(el)) return changed;
+    el.focus();
+    if (!current() || disabled(el) || rootOf(el).activeElement !== el) return { error: "Focus failed or target changed; use see." };
+    if (op === "press") {
+      if (!observed(el) || !formCurrent(el)) return changed;
+      /** @param {string} type */
+      const key = type => el.dispatchEvent(new KeyboardEvent(type, { key: value, bubbles: true, cancelable: true, composed: true }));
+      const accepted = key("keydown");
+      if (!current() || rootOf(el).activeElement !== el) return { error: "Target changed after keydown; verify with see." };
+      key("keyup");
+      await Promise.resolve();
+      return afterInput(`Synthetic key events dispatched${accepted ? "" : " (keydown canceled)"}; no native typing/submit. Verify with see.`);
+    }
+
+    if (readonly(el) || entry.draft !== draft(el)) return { error: "Field changed; use see before filling." };
+    if (editor) {
+      // Insert plain text through the editor's own input path. Never replace
+      // existing text, attachments, or a selection in another editing host.
+      if (!editingHost(el) || !emptyEditor(el))
+        return { error: "Only empty editors can be filled; preserve the existing draft." };
+      if (!value) return { text: "Editor already empty." };
+      const selection = el.ownerDocument.getSelection();
+      if (!selection) return { error: "Cannot select editor." };
+      selection.selectAllChildren(el);
+      if (!el.ownerDocument.execCommand("insertText", false, value))
+        return { error: "Editor rejected input; check with see." };
+      await sleep(0);
+      if (!current() || editorText(el) !== value.replace(/\r\n?/g, "\n"))
+        return { error: "Editor text not confirmed; check with see before retrying." };
+      entry.draft = draft(el);
+      return afterInput("Editor text verified.");
+    }
+    let confirmed;
+    if (is(el,"select")) {
+      const options = Array.from(el.options).filter(o => o.value === value || o.label === value);
+      if (el.multiple || options.length !== 1 || options[0].matches(":disabled"))
+        return { error: "Need one unambiguous, enabled option (label or value) in a single select." };
+      const option = options[0];
+      el.selectedIndex = option.index;
+      confirmed = () => current() && el.selectedOptions[0] === option;
+    } else if (is(el,"textarea") || is(el,"input")) {
+      const previous = el.value;
+      el.value = value;
+      if (el.value !== value) {
+        el.value = previous;
+        return { error: "Field did not accept that value." };
+      }
+      confirmed = () => current() && el.value === value;
+    } else return { error: "Unsupported field." };
+    for (const type of ["input", "change"]) {
+      if (!confirmed()) break;
+      el.dispatchEvent(new Event(type, { bubbles: true, composed: true }));
+    }
+    await sleep(0);
+    if (!confirmed()) return { error: "Value not confirmed after fill; check with see." };
+    entry.draft = draft(el);
+    return afterInput("Field value verified.");
+  } catch {
+    return { error: "Page operation failed; check state with see before retrying." };
+  }
+}

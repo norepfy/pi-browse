@@ -202,13 +202,21 @@ export default function browse(pi: ExtensionAPI) {
       }
       if (steps) throw Error("steps only valid for batch.");
       if (op === "read") {
-        if (!args.value || args.tab || args.offset || args.trusted || args.ref || args.active)
-          throw Error("read needs value=URL, optionally match and limit. Use see for tab handles or paging.");
-        const tab = /^https?:\/\//i.test(args.value) ? args.value : "https://" + args.value;
-        const url = new URL(tab);
-        if (url.username || url.password) throw Error("Expected a web URL.");
-        const snapshot = await send({ op: "see", tab, session: "prose:" + session, prose: true, match: args.match, limit: 20000 });
-        if (typeof snapshot !== "string" || !/^\d+-[a-f0-9-]+\n/.test(snapshot))
+        if ((args.tab === undefined) === (args.value === undefined) || args.offset || args.trusted || args.ref || args.active)
+          throw Error("read needs tab or value=URL, optionally match and limit.");
+        let tab = args.tab;
+        if (tab !== undefined) {
+          if (!/^\d+-[a-f0-9-]+$/.test(tab)) throw Error("Expected a tab handle.");
+        } else {
+          if (!args.value) throw Error("Expected a web URL.");
+          tab = /^https?:\/\//i.test(args.value) ? args.value : "https://" + args.value;
+          const url = new URL(tab);
+          if (url.username || url.password) throw Error("Expected a web URL.");
+        }
+        const text = await send({ op: "see", tab, session: args.tab ? session : "prose:" + session, prose: true, match: args.match, limit: 20000 });
+        if (typeof text !== "string") throw Error("Invalid Chrome reply.");
+        const snapshot = args.tab ? `${tab}\n${text}` : text;
+        if (!/^\d+-[a-f0-9-]+\n/.test(snapshot))
           throw Error("No unique document. Use tabs.");
         return { content: [{ type: "text", text: prose(snapshot, args.limit) }], details: undefined };
       }

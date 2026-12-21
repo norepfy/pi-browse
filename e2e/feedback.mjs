@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import test from "node:test";
 import { isolated, launch, prepare, until } from "../bench/chrome.mjs";
 import { request } from "../native/client.mjs";
-import { observe } from "../src/index.ts";
+import register, { observe } from "../src/index.ts";
 
 test("silent submissions: distinguish HTTP evidence from business outcome", async t => {
   const home = mkdtempSync("/tmp/browse-feedback-");
@@ -90,4 +90,26 @@ test("silent submissions: distinguish HTTP evidence from business outcome", asyn
       }
     });
   }
+  await t.test("read stays bound without arming writes or replacing the diff baseline", async () => {
+    const value = `http://127.0.0.1:${server.address().port}/reader`;
+    const page = await chrome.open(value);
+    await chrome.evaluate(page, `document.body.insertAdjacentHTML('afterbegin','<h1>First evidence</h1>')`);
+    let tool;
+    register({ registerTool: t => tool = t });
+    const run = async (args, session = "reader") => (await tool.execute("id", args,
+      undefined, undefined, {sessionManager:{getSessionId:()=>session}})).content[0].text;
+    const tab = (await run({op:"tabs", match:value})).split(" ")[0];
+    const read = {op:"read", tab};
+    await assert.rejects(run(read, "other"), /changed|unavailable/);
+    const text = await run(read);
+    assert.match(text, /First evidence/);
+    assert.doesNotMatch(text, /Submit|\[r\d+\]/);
+    assert.equal(await run({op:"read", value}), text);
+    await assert.rejects(run({op:"click", tab, ref:"r1"}), /see again/);
+    await run({op:"see", tab});
+    assert.equal(await run({...read, match:"absent"}), "(no matching prose)");
+    assert.equal(await run({op:"diff", tab}), "No change in this slice.");
+    await chrome.evaluate(page, `history.pushState({}, '', '/replacement')`);
+    await assert.rejects(run(read), /changed|unavailable/);
+  });
 });

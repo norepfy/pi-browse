@@ -63,6 +63,16 @@ test("batch validates before dispatch, stops at first unknown result and never r
   assert.deepEqual(sent,[fill,fill]);
 });
 
+test("read requires one target and never resolves URLs passed as handles", async () => {
+  let tool;
+  register({ registerTool: t => tool = t });
+  const ctx = {sessionManager:{getSessionId:()=>"reader"}};
+  const tab = "1-abcdef", value = "https://example.test/";
+  for (const args of [{}, {tab,value}, {tab:value}, {tab,offset:1}, {tab,ref:"r1"}, {tab,active:true}]) {
+    await assert.rejects(tool.execute("id", {op:"read", ...args}, undefined, undefined, ctx), /read needs|tab handle/);
+  }
+});
+
 test("prose strips references and partial controls without exposing form values", () => {
   const snapshot = '123-abc\nGuide\n[r8] link Section\n[r10] text notes "draft"\nname\nA rule';
   assert.equal(prose(snapshot), "Guide\nSection\nname\nA rule");

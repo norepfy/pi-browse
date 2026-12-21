@@ -197,7 +197,9 @@ test("real signed-in Chrome: preserve drafts, inspect one failed POST, fail clos
   assert.match(typed,/field "new"/);
   await call("press",owned,{ref:ref(typed,"field"),value:"Enter",trusted:true});
   assert.match(await call("diff",owned),/Pressed/);
-  await call("drag",owned,{ref:ref(typed,"Source"),value:ref(typed,"Dest")});
+  const drag = {ref:ref(typed,"Source"),value:ref(typed,"Dest")};
+  await call("drag",owned,drag);
+  await assert.rejects(call("drag",owned,drag),/Previous action/);
   assert.match(await call("diff",owned),/Dropped/);
   await call("upload",owned,{ref:ref(typed,"attachment"),value:"demo.txt",file:"YWJj"});
   assert.equal(await chrome.evaluate(target,"attachment.files[0].text()"),"abc");

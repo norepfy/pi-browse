@@ -370,6 +370,40 @@ test("cross-origin API POST denial and document HTTP 429 both stop writes",async
   }
 });
 
+test("drag requires inspection after release, even if its acknowledgement is lost", async () => {
+  for (const lost of [false, true]) {
+    let releases = 0;
+    const { api, run, key, call } = fixture({
+      onEvent: { addListener() {} }, onDetach: { addListener() {} },
+      attach: async () => {}, detach: async () => {},
+      async sendCommand(_, method, params) {
+        if (method === "Input.dispatchMouseEvent" && params.type === "mouseReleased") {
+          releases++;
+          if (lost) throw Error("lost release");
+        }
+      },
+    });
+    const tab = await key();
+    await call("see", tab);
+    api.scripting.executeScript = async ({ args: [cmd] }) => {
+      const result = cmd.op === "drag"
+        ? { text: JSON.stringify({ x: 1, y: 2, toX: 9, toY: 10 }) }
+        : { text: "ok", checked: cmd.checkRef === "r1" && !cmd.match };
+      return [{ documentId: "doc1", result }];
+    };
+    const drag = () => run({ session: "a", op: "drag", tab, ref: "r1", value: "r2" });
+    if (lost) await assert.rejects(drag());
+    else assert.match(await drag(), /effect unknown/);
+    assert.throws(run.assertReloadable, /Unverified action/);
+    await assert.rejects(drag(), /Previous action/);
+    assert.equal(releases, 1);
+    await run({ session: "a", op: "see", tab, match: "unrelated" });
+    await assert.rejects(call("click", tab), /Previous action/);
+    await call("see", tab);
+    assert.equal(await call("click", tab), "ok");
+  }
+});
+
 test("failed debugger detach blocks writes across handles, never readback; Chrome detach clears the guard", async () => {
   let detach;
   const {api,run,key,call}=fixture({

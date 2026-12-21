@@ -371,7 +371,7 @@ export function createBrowser(api) {
         ? await debug.run(id,tab,url,cmd,verify,inject)
         : await inject();
       if (write) {
-        if (!["click","press","upload"].includes(cmd.op)) h.needsCheck = undefined;
+        if (!["click","press","drag","upload"].includes(cmd.op)) h.needsCheck = undefined;
         if (pause()) return text + "\n" + pause();
       }
       if (kind === "inspect") {

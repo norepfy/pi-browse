@@ -9,7 +9,7 @@ export async function page(cmd) {
   // Native controls share a small optional surface; narrow to a concrete
   // element before mutation. Types disappear when Chrome serializes page().
   /** @typedef {HTMLElement & Partial<Pick<HTMLInputElement, "value"|"name"|"type"|"form"|"labels"|"alt"|"placeholder"|"checked"|"indeterminate"|"readOnly"|"required"|"validity"|"validationMessage"|"autocomplete">> & {href?:string}} Control
-   * @typedef {{key:string, root:Document|ShadowRoot, owner:HTMLFormElement|null, draft:string|boolean|undefined, ref:string, region:Element|null, regionKey:string, published:boolean, recheck?:boolean, partial?:{line:string, end:number}, fields:Control[]}} Entry
+   * @typedef {{key:string, root:Document|ShadowRoot, owner:HTMLFormElement|null, draft:string|boolean|undefined, ref:string, region:Element|null, regionKey:string, published:boolean, recheck?:boolean, trustedEdit?:{seen:boolean,signal:AbortSignal}, partial?:{line:string, end:number}, fields:Control[]}} Entry
    * @typedef {{session:string,ref:string,nav:WeakRef<HTMLElement>,table:WeakRef<HTMLTableElement>,rows:WeakSet<Element>,number:string,next:string}} Pager
    * @typedef {{next:number, views:Map<string, WeakMap<Element, Entry>>, pager?:Pager, click?:{session:string,ref:string,count:number,controller:AbortController}}} State */
   try {
@@ -536,9 +536,13 @@ export async function page(cmd) {
     const entry = nodes.get(el);
     const current = () => connected(el) && samePage() && visible(el) &&
       sameControl(el, entry);
+    const needsEdit = value === "" || (is(el,"input") && el.type === "email");
     if (confirm) {
+      const edit = entry?.trustedEdit;
+      if (entry) delete entry.trustedEdit;
       if (op !== "fill" || !cmd.trusted || !entry?.published || !current() ||
-          !(is(el,"input") || is(el,"textarea")) || el.value !== value)
+          !(is(el,"input") || is(el,"textarea")) || password(el) || el.value !== value ||
+          (needsEdit && (!edit?.seen || edit.signal.aborted)))
         return {error:blocked ? halt : "Trusted fill not confirmed. Use see before continuing."};
       entry.draft = draft(el);
       return afterInput("Field value verified.");
@@ -630,15 +634,26 @@ export async function page(cmd) {
       if ((op === "click" || op === "press") && !formCurrent(el)) return changed;
       const keyboard = op === "press" || op === "fill";
       if (keyboard) {
-        if (op === "fill" && (readonly(el) || !(is(el,"textarea") ||
-            is(el,"input") && /^(text|search|tel|url)$/.test(el.type))))
+        if (op === "fill" && (typeof value !== "string" || readonly(el) || password(el) ||
+            !(is(el,"textarea") || is(el,"input") && /^(text|search|tel|url|email)$/.test(el.type)) ||
+            (value === "" && (!is(el,"input") || !el.value))))
           return {error:"Trusted fill requires a writable text field."};
         el.focus();
         if (!current() || !observed(el) || rootOf(el).activeElement !== el || disabled(el) ||
             (op === "press" && !formCurrent(el))) return changed;
         if (op === "fill" && (is(el,"textarea") || is(el,"input"))) {
+          if (readonly(el) || password(el)) return changed;
           el.select();
-          if (el.selectionStart !== 0 || el.selectionEnd !== el.value.length) return changed;
+          // Chrome exposes no selection offsets for email; compare the selected display text.
+          if (el.type === "email" ? el.ownerDocument.getSelection()?.toString() !== el.value :
+              el.selectionStart !== 0 || el.selectionEnd !== el.value.length) return changed;
+          if (needsEdit) {
+            const edit = {seen:false,signal:AbortSignal.timeout(10_000)};
+            entry.trustedEdit = edit;
+            el.addEventListener("input", event => {
+              edit.seen = event.isTrusted && el.value === value;
+            }, {capture:true, once:true, signal:edit.signal});
+          }
         }
       }
       const start = point(el);

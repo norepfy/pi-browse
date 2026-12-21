@@ -494,6 +494,27 @@ inPage("fill, press and click report STOP on the triggering step", async () => {
   check(!missed.length, JSON.stringify(missed));
 });
 
+inPage("trusted fill selects the observed email and rejects stale clears", async () => {
+  document.body.innerHTML = '<input type=email aria-label="Address" value="old@example.test">';
+  const field = document.querySelector("input");
+  const ref = refOf(await see(), "Address");
+  const clear = () => run("fill",{ref,value:"",trusted:true});
+  check((await clear()).text && getSelection().toString() === field.value);
+  field.value = "human@example.test";
+  check((await clear()).error && field.value === "human@example.test");
+});
+
+inPage("trusted fill refuses masked drafts and unverifiable clears", async () => {
+  for (const markup of ['<input type=password value=secret>', '<input autocomplete=current-password value=secret>',
+    '<input>', '<textarea>draft</textarea>', '<input readonly value=draft>']) {
+    document.body.innerHTML = markup;
+    const field = document.body.firstElementChild;
+    field.setAttribute("aria-label","Query");
+    const ref = refOf(await see(), "Query");
+    check((await run("fill",{ref,value:"",trusted:true})).error, markup);
+  }
+});
+
 inPage("trusted fill confirmation catches newly visible verification", async () => {
   document.body.innerHTML = '<input aria-label="Query"><input name="captcha" hidden>';
   const ref = refOf(await see(), "Query");

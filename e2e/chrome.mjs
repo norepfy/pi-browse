@@ -208,6 +208,21 @@ test("real signed-in Chrome: preserve drafts, inspect one failed POST, fail clos
   await call("scroll",owned,{ref:gate,value:"400"});
   assert.equal(await chrome.evaluate(target,"scrollY"),400);
   await assert.rejects(call("close",owned),/draft/);
+  await chrome.evaluate(target,`scrollTo(0,0);window.edits=[];
+    field.oninput=e=>edits.push([e.isTrusted,field.value]);true`);
+  const trustedFill = async value => call("fill",owned,{ref:ref(await call("see",owned),"field"),value,trusted:true});
+  await trustedFill("");
+  await chrome.evaluate(target,`field.type="email";true`);
+  await trustedFill("one@example.test");
+  await trustedFill("two@example.test");
+  await trustedFill("");
+  assert.deepEqual(await chrome.evaluate(target,"edits"),[
+    [true,""],[true,"one@example.test"],[true,"two@example.test"],[true,""]
+  ]);
+  await chrome.evaluate(target,`field.value="old@example.test";
+    field.onbeforeinput=e=>{e.preventDefault();field.value="";field.dispatchEvent(new Event("input"))};true`);
+  await assert.rejects(trustedFill(""),/not confirmed/);
+  assert.deepEqual(await chrome.evaluate(target,"edits.at(-1)"),[false,""]);
   // Moving a button during hover must not dispatch a trusted click at its old position.
   await chrome.evaluate(target,`scrollTo(0,0);document.body.innerHTML='<button id="drift">Move me</button>';
     window.activations=0;drift.onclick=()=>window.activations++;

@@ -158,7 +158,7 @@ export function debugging(api, timeoutMs) {
       if (op === "fill" || op === "press") {
         if (!point.focused) throw Error("Target focus not verified.");
         if (op === "fill") {
-          if (!value) throw Error("Use ordinary fill to clear a field.");
+          // Empty text deletes the verified selection without a separate destructive keypress.
           await send("Input.insertText", {text:value});
           await check();
           return await locate("confirm");

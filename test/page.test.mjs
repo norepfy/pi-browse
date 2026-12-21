@@ -601,6 +601,19 @@ inPage("fill, press and click report STOP on the triggering step", async () => {
   check(!missed.length, JSON.stringify(missed));
 });
 
+inPage("trusted fill recheck never restores focus or selection", async () => {
+  document.body.innerHTML = '<input aria-label="Target" value="draft"><input value="human">';
+  const [field,other] = document.querySelectorAll("input");
+  const args = {ref:refOf(await see(),"Target"),value:"new",trusted:true};
+  const verify = () => run("fill",{...args,phase:"verifyFill"});
+  check((await run("fill",args)).text && (await verify()).text);
+  field.setSelectionRange(2,2);
+  check((await verify()).error && field.selectionStart === 2 && field.selectionEnd === 2,"caret reset");
+  field.select();
+  other.focus();
+  check((await verify()).error && document.activeElement === other && other.value === "human","focus stolen");
+});
+
 inPage("trusted fill selects the observed email and rejects stale clears", async () => {
   document.body.innerHTML = '<input type=email aria-label="Address" value="old@example.test">';
   const field = document.querySelector("input");

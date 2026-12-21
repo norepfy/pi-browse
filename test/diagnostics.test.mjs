@@ -162,6 +162,36 @@ test("late debugger attachment is quarantined until cleanup",async()=>{
   debug.assertReloadable();
 });
 
+test("trusted fill rechecks focus after async verification immediately before insertion",async()=>{
+  for (const moved of [true,false]) {
+    const calls=[];
+    const event={addListener(){}};
+    const debug=debugging({
+      onDetach:event,onEvent:event,attach:async()=>{},detach:async()=>{},
+      sendCommand:async (_,method)=>{calls.push(method)}
+    });
+    let prepared=false, focused=true;
+    const fill=debug.run(1,"a","https://example.org",{op:"fill",value:"new"},async()=>{
+      if (prepared) {
+        calls.push("verify");
+        if (moved) focused=false;
+      }
+    },async phase=>{
+      if (phase==="confirm") return "confirmed";
+      prepared=true;
+      calls.push(phase??"prepare");
+      return JSON.stringify({x:10,y:10,focused});
+    });
+    if (moved) {
+      await assert.rejects(fill,/focus/);
+      assert.ok(!calls.includes("Input.insertText"));
+    } else {
+      assert.equal(await fill,"confirmed");
+      assert.deepEqual(calls,["prepare","verify","verifyFill","Input.insertText","verify"]);
+    }
+  }
+});
+
 test("hidden drag rechecks both targets after focus and releases focus once",async()=>{
   for(const blocked of [false,true]){
     const calls=[];

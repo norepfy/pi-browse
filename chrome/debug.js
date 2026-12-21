@@ -96,9 +96,12 @@ export function debugging(api, timeoutMs) {
         throw error;
       }
     }
+    function checkConnection() {
+      if (attached.get(id) !== connection) throw Error("Debugger disconnected. Verify state before retrying.");
+    }
     async function check() {
       await verify();
-      if (attached.get(id) !== connection) throw Error("Debugger disconnected. Verify state before retrying.");
+      checkConnection();
     }
     /** @param {string} method @param {object} args */
     async function send(method, args) {
@@ -257,8 +260,12 @@ export function debugging(api, timeoutMs) {
       if (op === "fill" || op === "press") {
         if (!point.focused) throw Error("Target focus not verified.");
         if (op === "fill") {
-          // Empty text deletes the verified selection without a separate destructive keypress.
-          await send("Input.insertText", {text:value});
+          // insertText targets focus, not a node. Keep async tab checks before the final DOM read.
+          await check();
+          const ready = JSON.parse(await locate("verifyFill"));
+          checkConnection();
+          if (!ready.focused) throw Error("Target focus not verified.");
+          await api.sendCommand(target, "Input.insertText", {text:value});
           await check();
           return await locate("confirm");
         } else {

@@ -756,16 +756,18 @@ export async function page(cmd) {
             !(is(el,"textarea") || is(el,"input") && /^(text|search|tel|url|email)$/.test(el.type)) ||
             (value === "" && (!is(el,"input") || !el.value))))
           return {error:"Trusted fill requires a writable text field."};
-        el.focus();
+        const verifying = op === "fill" && cmd.phase === "verifyFill";
+        if (!verifying) el.focus();
         if (!current() || !observed(el) || rootOf(el).activeElement !== el || disabled(el) ||
             (op === "press" && !formCurrent(el))) return changed;
         if (op === "fill" && (is(el,"textarea") || is(el,"input"))) {
           if (readonly(el) || password(el)) return changed;
-          el.select();
+          if (!verifying) el.select();
+          if (verifying && !el.ownerDocument.hasFocus()) return changed;
           // Chrome exposes no selection offsets for email; compare the selected display text.
           if (el.type === "email" ? el.ownerDocument.getSelection()?.toString() !== el.value :
               el.selectionStart !== 0 || el.selectionEnd !== el.value.length) return changed;
-          if (needsEdit) {
+          if (needsEdit && !verifying) {
             const edit = {seen:false,signal:AbortSignal.timeout(10_000)};
             entry.trustedEdit = edit;
             el.addEventListener("input", event => {

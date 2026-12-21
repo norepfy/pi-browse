@@ -18,12 +18,16 @@
     "chrome",
     "native",
     "!native/*.test.mjs",
+    "skills",
     "LICENSE",
     "README.md"
   ],
   "pi": {
     "extensions": [
       "./src/index.ts"
+    ],
+    "skills": [
+      "./skills"
     ]
   },
   "scripts": {

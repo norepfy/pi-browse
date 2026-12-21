@@ -20,11 +20,9 @@
 pi install git:github.com/norepfy/pi-browse
 ```
 
-**2. 在 Pi 中执行 `/reload`，然后发这句话：**
+**2. 在 Pi 中执行 `/reload`，然后说：**
 
-> 用 pi-browse 列出标题或网址包含 pi-browse-connection-check 的 Chrome 标签页。
-
-这串字符只是测试用的关键词，正常不会有匹配的标签页。
+> 帮我配置 pi-browse。
 
 首次调用会自动准备文件。看到「Chrome 未连接」是正常的，记下 Pi 给出的扩展目录。
 
@@ -32,7 +30,7 @@ pi install git:github.com/norepfy/pi-browse
 
 打开右上角的「开发者模式」，点击「加载已解压的扩展程序」，选择上一步给出的目录（默认是 `~/.local/share/pi-browse/chrome/`，不是项目目录）。
 
-**4. 回到 Pi，再发一次第 2 步的话。** 即使回答「没有匹配的标签页」，也说明连接成功。以后不用重复设置。
+**4. 回到 Pi，说「扩展已经加载好了」。** 它会再查一次连接；即使回答「没有匹配的标签页」，也说明连接成功。以后不用重复设置。
 
 ## 使用提示
 

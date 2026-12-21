@@ -121,5 +121,5 @@ Native Messaging ready: ${manifest}
 Open chrome://extensions and keep Developer mode on.
 Click Load unpacked and select the folder below, or enable Pi Browse if already installed:
 ${extension}
-In Pi ask pi-browse: “List Chrome tabs whose title or URL contains pi-browse-connection-check.” The keyword is just a test string; no matches also confirms the connection.
+After loading, ask Pi to check the pi-browse connection (or to set up pi-browse again) to confirm everything works.
 If still disconnected, check extension errors and that chrome://version → Profile Path is under ${profile}.`);

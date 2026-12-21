@@ -86,9 +86,26 @@ test("real signed-in Chrome: preserve drafts, inspect one failed POST, fail clos
     assert.ok(line, snapshot);
     return line.match(/\[(r\d+)\]/)?.[1] ?? assert.fail(line);
   };
+  // Page expressions operate on the captured main world, never our isolated state.
+  const expr = value => call("eval",tab,{value});
+  await chrome.evaluate(first,`window.exampleData=[{id:1,v:8},{id:2,v:4},{id:3,v:9}];true`);
+  assert.deepEqual(JSON.parse(await expr("Promise.resolve(exampleData.filter(x=>x.v>5).sort((a,b)=>b.v-a.v).map(x=>x.id))")),[3,1]);
+  assert.equal(await expr("typeof document[Symbol.for('pi-browse')]"),"undefined");
+  assert.equal(await expr("document.querySelector('button').innerText"),"Save");
+  await assert.rejects(call("fill", tab, { ref:ref(a,"City"),value:"wrong" }),/ref/);
+  await call("see",tab);
+  await assert.rejects(expr("(()=>{window.runs=(window.runs||0)+1;throw Error('PRIVATE')})()"),e=>/exception/i.test(e.message)&&!e.message.includes("PRIVATE"));
+  await assert.rejects(expr("++window.runs"),/Previous action/);
+  assert.equal(await chrome.evaluate(first,"window.runs"),1);
+  await call("see",tab,{limit:20000});
+  assert.equal(await expr("false"),"false");
+  assert.equal(await expr("null"),"null");
+  const short=await call("eval",tab,{value:"'a'.repeat(100)",limit:12});
+  assert.match(short,/^a{12}.*truncated/s);
+  await call("see",tab);
   const same = await list("/one", "two");
   const old = await call("see", same, {}, "two");
-  await call("fill", tab, { ref: ref(a, "City"), value: "Oslo" });
+  await call("fill", tab, { ref: ref(await call("see",tab), "City"), value: "Oslo" });
   await assert.rejects(call("fill", same, { ref: ref(old, "City"), value: "Helsinki" }, "two"));
   const submitOld = () => call("click", same, { ref: ref(old, "Save") }, "two");
   assert.equal(await call("see", same, { match: "not-found" }, "two"), "(no match)");

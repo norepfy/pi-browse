@@ -13,6 +13,7 @@ test("Pi advertises the worker contract; invalid writes fail before dispatch", (
   const valid = { session: "s", tab: "t", ref: "r1", value: "control", match: "m" };
   for (const [op, rule] of Object.entries(operations)) {
     const args = { ...valid, op, value: op === "shot" ? undefined : valid.value };
+    if (op === "eval") { delete args.ref; delete args.match; }
     assert.equal(validate(args), rule.kind);
     for (const name of rule.requires) {
       assert.ok(Object.hasOwn(schema.properties, name));
@@ -22,6 +23,9 @@ test("Pi advertises the worker contract; invalid writes fail before dispatch", (
   assert.equal(validate({ ...valid, op: "shot", ref:undefined, value:"full" }), "debug");
   assert.throws(() => validate({ ...valid, op: "shot", value:"full" }), /not both/);
   assert.throws(() => validate({ ...valid, op: "shot", ref:undefined, value: "all" }), /viewport/);
+  assert.equal(validate({session:"s",op:"scroll",tab:"t",value:"500"}),"write");
+  assert.throws(()=>validate({...valid,op:"eval"}),/JavaScript/);
+  assert.throws(()=>validate({session:"s",op:"eval",tab:"t",value:"1",limit:1e6}),/limit/);
   assert.equal(validate({ ...valid, op: "wait", value: undefined }), "wait");
   assert.throws(() => validate({ ...valid, op: "wait", value: "wrong" }), /control/);
   assert.equal(schema.properties.active.type, "boolean");

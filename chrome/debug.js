@@ -2,7 +2,8 @@ import { diagnostics } from "./diagnostics.js";
 
 /** @typedef {import("./protocol.js").Command} Command */
 
-// No caller-supplied CDP method, expression, selector or screen coordinate.
+// Never execute page JS in an extension world. Only the worker chooses
+// the debugger target, protocol method and context.
 /** @param {typeof chrome.debugger} api @param {number} [timeoutMs] */
 export function debugging(api, timeoutMs) {
   // Hidden tabs can leave Page.captureScreenshot pending beyond the native
@@ -68,6 +69,7 @@ export function debugging(api, timeoutMs) {
       return "Trace cleared.";
     }
     if (previous && op === "trace") throw Error("Trace already running. Use logs or stop.");
+    if (op === "eval" && previous) throw Error("Stop the trace before eval.");
     if (op === "upload") {
       if (previous) throw Error("Stop the trace before a trusted upload.");
       if (!cmd.trusted || !cmd.file?.startsWith("/") || !cmd.file.endsWith("/"+value) ||
@@ -103,6 +105,28 @@ export function debugging(api, timeoutMs) {
       await check();
       return api.sendCommand(target, method, args);
     }
+    // Runtime.enable enumerates current contexts. The default world of a
+    // specific frame and this extension's isolated worlds are disjoint.
+    /** @param {string} [mainFrame] */
+    async function contexts(mainFrame) {
+      /** @type {string[]} */
+      const worlds = [];
+      /** @type {Parameters<typeof api.onEvent.addListener>[0]} */
+      const onContext = (source,method,args) => {
+        if (source.tabId !== id || source.sessionId || method !== "Runtime.executionContextCreated") return;
+        const {context} = /** @type {{context?:{origin:string,uniqueId:string,auxData?:{type:string,frameId:string,isDefault:boolean}}}} */ (args ?? {});
+        const data = context?.auxData;
+        if (!context?.uniqueId || !data) return;
+        if (mainFrame !== undefined
+          ? data.type === "default" && data.isDefault && data.frameId === mainFrame
+          : data.type === "isolated" && context.origin === "chrome-extension://" + chrome.runtime.id)
+          worlds.push(context.uniqueId);
+      };
+      api.onEvent.addListener(onContext);
+      try { await send("Runtime.enable",{}); }
+      finally { api.onEvent.removeListener(onContext); }
+      return worlds;
+    }
     let emulating = false, painting = false, failed = false;
     const emulate = "Emulation.setFocusEmulationEnabled";
     try {
@@ -113,22 +137,37 @@ export function debugging(api, timeoutMs) {
         connection.timer = setTimeout(() => { void release(id); }, 60_000);
         return "Tracing for 60s. Read logs, then stop.";
       }
+      if (op === "eval") {
+        const {frameTree} = /** @type {{frameTree?:{frame:{id:string}}}} */ (await send("Page.getFrameTree",{}));
+        const root = frameTree?.frame.id;
+        if (!root) throw Error("Missing top frame.");
+        const worlds = await contexts(root);
+        if (worlds.length !== 1) throw Error("No unique page context. Use see.");
+        await locate();
+        // A unique context ID cannot be reused by another renderer after
+        // navigation. Never fall back to the currently active execution world.
+        const uncertain = "JS outcome unknown; inspect with see, do not repeat.";
+        await check();
+        const reply = await bounded(api.sendCommand(target,"Runtime.evaluate", {
+          uniqueContextId:worlds[0], expression:value, returnByValue:true,
+          awaitPromise:true, timeout:8000, silent:true
+        }),"Page JS").catch(()=>{ throw Error(uncertain); });
+        await check();
+        await locate();
+        const {exceptionDetails,result} = /** @type {{exceptionDetails?:{lineNumber:number},result?:{type:string,value?:unknown,unserializableValue?:string}}} */ (reply);
+        if (exceptionDetails) throw Error("JS exception on line " + (exceptionDetails.lineNumber+1) + ". " + uncertain);
+        if (!result) throw Error(uncertain);
+        const text = typeof result.value === "string" ? result.value :
+          result.unserializableValue ?? (result.type === "undefined" ? "undefined" : JSON.stringify(result.value));
+        if (text === undefined) throw Error("Not serializable. " + uncertain);
+        const limit = cmd.limit ?? 4000;
+        return text.length > limit ? text.slice(0,limit) + "\n… truncated" : text;
+      }
       if (op === "upload") {
         // Resolve the exact previously inspected node in our isolated world.
         // Never target a selector, the active field, or a page-provided object.
         const ticket = await locate();
-        /** @type {string[]} */
-        const worlds = [];
-        /** @type {Parameters<typeof api.onEvent.addListener>[0]} */
-        const onContext = (source,method,args) => {
-          if (source.tabId !== id || method !== "Runtime.executionContextCreated") return;
-          const {context} = /** @type {{context?:{origin:string,uniqueId:string,auxData?:{type:string}}}} */ (args ?? {});
-          if (context?.origin === "chrome-extension://" + chrome.runtime.id &&
-              context.auxData?.type === "isolated" && context.uniqueId) worlds.push(context.uniqueId);
-        };
-        api.onEvent.addListener(onContext);
-        try { await send("Runtime.enable",{}); }
-        finally { api.onEvent.removeListener(onContext); }
+        const worlds = await contexts();
         // A reload can leave several worlds with our origin in one tab.
         // Only the isolated injection above knows this single-use ticket.
         let objectId;

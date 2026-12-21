@@ -23,7 +23,8 @@ export const operations = {
   stop:  { kind: "debug", requires: ["tab"] },
   hover: { kind: "write", requires: ["tab", "ref"] },
   drag:  { kind: "write", requires: ["tab", "ref", "value"] },
-  scroll:{ kind: "write", requires: ["tab", "ref", "value"] },
+  scroll:{ kind: "write", requires: ["tab", "value"] },
+  eval:  { kind: "write", requires: ["tab", "value"] },
   upload:{ kind: "write", requires: ["tab", "ref", "value"] },
   net:   { kind: "log",     requires: ["tab"] },
 };
@@ -49,6 +50,12 @@ export function validate(cmd) {
     const value = cmd[key];
     if (typeof value !== "string" || (!value && !(cmd.op === "fill" && key === "value")))
       throw Error(`${cmd.op} requires ${key}.`);
+  }
+  if (cmd.op === "eval") {
+    if (cmd.ref !== undefined || cmd.match !== undefined || cmd.offset !== undefined)
+      throw Error("eval takes tab, value=JavaScript and optionally limit.");
+    if (cmd.limit !== undefined && (!Number.isSafeInteger(cmd.limit) || cmd.limit < 1 || cmd.limit > 20000))
+      throw Error("Use limit 1..20000.");
   }
   if (cmd.op === "shot" && cmd.ref !== undefined && (!cmd.ref || cmd.value !== undefined))
     throw Error("Use a screenshot ref or full, not both.");

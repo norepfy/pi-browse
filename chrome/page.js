@@ -302,7 +302,7 @@ export async function page(cmd) {
       return {error:"Trusted click not confirmed. Effect unknown; inspect with see, do not replay."};
     }
 
-    if (op === "close") return {text:"No visible verification prompt."};
+    if (op === "close" || op === "eval") return {text:"No visible verification prompt."};
     const waitingControl = op === "wait" && value === "control";
     let checked = false, controlFound = false, newRow = false;
     const pager = state.pager?.session === session && state.pager.ref === cmd.checkRef ? state.pager : undefined;
@@ -531,6 +531,28 @@ export async function page(cmd) {
       return { error: waitingControl ? "Timed out waiting for visible enabled control." : "Timed out waiting for text." };
     }
 
+    /** @param {Element} [anchor] */
+    function scroll(anchor) {
+      const dy = Number(value);
+      if (!Number.isInteger(dy) || !dy || Math.abs(dy)>10000) return {error:"Use ±1..10000 pixels."};
+      let scroller = anchor ?? null;
+      while (scroller && !(scroller.scrollHeight > scroller.clientHeight &&
+        /auto|scroll/.test(getComputedStyle(scroller).overflowY))) {
+        const parent = scroller.assignedSlot ?? scroller.parentElement;
+        if (parent) scroller = parent;
+        else {
+          const root = rootOf(scroller);
+          scroller = "host" in root ? root.host : null;
+        }
+      }
+      scroller ??= (anchor?.ownerDocument ?? document).scrollingElement;
+      if (!scroller) return {error:"No scroll target."};
+      const before = scroller.scrollTop;
+      scroller.scrollBy({top:dy,behavior:"instant"});
+      return {text:"Scrolled " + (scroller.scrollTop-before) + "px; verify loaded content."};
+    }
+    if (op === "scroll" && ref === undefined) return scroll();
+
     const el = find(ref);
     if (!html(el)) return { error: blocked ? halt : "Unknown ref; use see." };
     const entry = nodes.get(el);
@@ -589,25 +611,7 @@ export async function page(cmd) {
     if (entry.recheck) return {error:"Already dispatched. Inspect with see or rows before acting again; do not repeat a submission."};
     if (disabled(el)) return { error: "Control disabled." };
     const changed = { error: "Form changed or fields not observed. Read the form with see before acting." };
-    if (op === "scroll") {
-      const dy = Number(value);
-      if (!Number.isInteger(dy) || !dy || Math.abs(dy)>10000) return {error:"Use ±1..10000 pixels."};
-      let scroller = /** @type {Element|null} */ (el);
-      while (scroller && !(scroller.scrollHeight > scroller.clientHeight &&
-        /auto|scroll/.test(getComputedStyle(scroller).overflowY))) {
-        const parent = scroller.assignedSlot ?? scroller.parentElement;
-        if (parent) scroller = parent;
-        else {
-          const root = rootOf(scroller);
-          scroller = "host" in root ? root.host : null;
-        }
-      }
-      scroller ??= el.ownerDocument.scrollingElement;
-      if (!scroller) return {error:"No scroll target."};
-      const before = scroller.scrollTop;
-      scroller.scrollBy({top:dy,behavior:"instant"});
-      return {text:"Scrolled " + (scroller.scrollTop-before) + "px; verify loaded content."};
-    }
+    if (op === "scroll") return scroll(el);
     if (op === "upload") {
       if (!is(el,"input") || el.type!=="file" || el.files?.length || !value || !ref || el.webkitdirectory)
         return {error:"Need an empty file input and one staged file."};

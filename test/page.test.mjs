@@ -385,6 +385,16 @@ inPage("crop rejects partial cover outside the center and overlays above a shado
   check(await shot()!==original);
 });
 
+inPage("page scroll needs no arbitrary control; invalid refs do not fall back to page scroll",async()=>{
+  document.body.style.height="5000px";
+  const reply=await run("scroll",{value:"300"});
+  check(reply.text.includes("300px") && scrollY===300);
+  check((await run("scroll",{value:"200",ref:"r404"})).error && scrollY===300);
+  check((await run("scroll",{value:"10001"})).error && scrollY===300);
+  document.body.innerHTML="<h1>Access denied</h1>";
+  check((await run("scroll",{value:"100"})).error.includes("STOP:") && scrollY===300);
+});
+
 inPage("scroll crosses shadow hosts inside an iframe without moving outer containers or pages", async () => {
   document.body.style.height = "3000px";
   const frame = document.body.appendChild(document.createElement("iframe"));

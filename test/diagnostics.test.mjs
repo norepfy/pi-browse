@@ -164,6 +164,42 @@ test("hidden drag rechecks both targets after focus and releases focus once",asy
   }
 });
 
+test("eval pins the main world and never retries a lost or ambiguous result",async()=>{
+  for (const fault of ["ok","ambiguous","moved","lost","timeout"]) {
+    const listeners=new Set(), evals=[];
+    let moved=false;
+    const api={
+      onDetach:{addListener(){}},
+      onEvent:{addListener:f=>listeners.add(f),removeListener:f=>listeners.delete(f)},
+      attach:async()=>{},detach:async()=>{},
+      async sendCommand(target,method,args){
+        if(method==="Page.getFrameTree") return {frameTree:{frame:{id:"root"}}};
+        if(method==="Runtime.enable"){
+          const context=(uniqueId,frameId,type="default")=>{
+            for(const emit of listeners)emit(target,"Runtime.executionContextCreated",
+              {context:{uniqueId,auxData:{type,frameId,isDefault:type==="default"}}});
+          };
+          context("foreign","child");context("ours","root","isolated");context("page","root");
+          if(fault==="ambiguous")context("second","root");
+        }
+        if(method==="Runtime.evaluate"){
+          evals.push(args);
+          if(fault==="timeout")return new Promise(()=>{});
+          if(fault==="lost")throw Error("Sensitive error details");
+          if(fault==="moved")moved=true;
+          return {result:{value:[42]}};
+        }
+      }
+    };
+    const task=debugging(api,25).run(2,"owner","https://example.org",{op:"eval",value:"[42]"},
+      async()=>{if(moved)throw Error("changed")},async()=>"ok");
+    if(fault==="ok")assert.equal(await task,"[42]");
+    else await assert.rejects(task,/unique page|changed|outcome unknown/);
+    assert.equal(evals.length,fault==="ambiguous"?0:1);
+    for(const args of evals)assert.equal(args.uniqueContextId,"page");
+  }
+});
+
 test("trusted file selection fails closed on missing permission, wrong world, replacement or lost reply",async t=>{
   const original = Object.getOwnPropertyDescriptor(globalThis,"chrome");
   t.after(()=>{if(original) Object.defineProperty(globalThis,"chrome",original);else delete globalThis.chrome;});

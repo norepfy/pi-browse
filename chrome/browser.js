@@ -281,6 +281,11 @@ export function createBrowser(api) {
     if (write && h.needsCheck) throw Error("Previous action may have taken effect. Inspect the target or a complete unfiltered see before acting; do not repeat a submission.");
     if (exclusive) busy.add(id);
     if (write) {
+      // Page JS may mutate arbitrary controls, including this session's refs.
+      if (cmd.op === "eval") {
+        h.revision++;
+        h.snapshot = undefined;
+      }
       h.action = sequence;
       for (const other of handles.values()) {
         if (other === h || other.id !== id) continue;
@@ -366,8 +371,8 @@ export function createBrowser(api) {
       };
       // Keep traffic available after uncertain dispatch. Only a fresh inspection
       // may re-enable actions; no automatic replay after lost acknowledgements.
-      if (write) h.needsCheck = cmd.ref;
-      const text = kind === "debug" || cmd.trusted || cmd.op === "hover" || cmd.op === "drag"
+      if (write) h.needsCheck = cmd.ref ?? "page";
+      const text = kind === "debug" || cmd.trusted || cmd.op === "hover" || cmd.op === "drag" || cmd.op === "eval"
         ? await debug.run(id,tab,url,cmd,verify,inject)
         : await inject();
       if (write) {

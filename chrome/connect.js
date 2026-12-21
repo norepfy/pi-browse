@@ -47,9 +47,14 @@ export function connect(handle) {
       active++;
       try {
         if (reloading) throw Error("Reload in progress.");
-        if (payload?.op === "reload") {
+        if (payload?.op === "status" || payload?.op === "reload") {
           const live = chrome.runtime.getManifest().version_name;
-          if (!live || payload.session !== "installer" || payload.from !== live || !handle.assertReloadable)
+          if (!live) throw Error("Load the managed Pi Browse extension from the installer path.");
+          if (payload.op === "status") {
+            port.postMessage({ id, value: live });
+            return;
+          }
+          if (payload.session !== "installer" || payload.from !== live || !handle.assertReloadable)
             throw Error("Reload requires the expected managed Pi Browse version.");
           if (active !== 1) throw Error("Browser busy; reload refused.");
           handle.assertReloadable();
@@ -61,7 +66,7 @@ export function connect(handle) {
           port.postMessage({ id, value: "Reload requested" });
           return;
         }
-        const value = payload?.op === "status" ? (chrome.runtime.getManifest().version_name ?? "unmanaged project copy") : await handle(payload);
+        const value = await handle(payload);
         if (port !== current) return;
         if (value === undefined) throw Error("Chrome handler must return a JSON value");
         const reply = { id, value };

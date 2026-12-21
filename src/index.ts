@@ -273,8 +273,6 @@ export default function browse(pi: ExtensionAPI) {
         ? actions.inspect(scope,cmd) : undefined;
       const text = await (write ? actions.single(scope,cmd,transport) : send(cmd));
       if (typeof text !== "string") throw Error("Invalid Chrome reply; check state before retrying.");
-      if (op === "wait" && args.value && text === "Text found.")
-        throw Error("Chrome did not verify a control. Reload the updated extension.");
       reconcile?.(text);
       if (op === "shot") return {content:[{type:"image",mimeType:"image/jpeg",data:text}],details:undefined};
       return { content: [{ type: "text", text }], details: undefined };

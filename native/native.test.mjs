@@ -221,7 +221,7 @@ test("--reload refuses mismatched files and never retries a rejected maintenance
     assert.equal((await closed)[0],1);
     return errors;
   }
-  assert.match(await attempt("Unknown browse operation."),/reload Pi Browse once/);
+  assert.match(await attempt("Unknown browse operation."),/Unknown browse operation\./);
   assert.match(await attempt("Browser busy; reload refused."),/Browser busy/);
   const {appendFileSync} = await import("node:fs");
   appendFileSync(join(dir,"chrome","worker.js"),"\n");

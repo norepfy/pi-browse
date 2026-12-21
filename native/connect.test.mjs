@@ -72,16 +72,20 @@ test("reload is local, conditional, idle-only and rejects new work until replace
   let reloads = 0, calls = 0;
   const wait = Promise.withResolvers();
   const from = "0.2.1-123456789abc";
+  const manifest = {};
   globalThis.chrome = {
     runtime: {
       onStartup:event(), onInstalled:event(), connectNative:()=>port,
-      getManifest:()=>({version_name:from}), reload:()=>reloads++,
+      getManifest:()=>manifest, reload:()=>reloads++,
     },
     alarms:{onAlarm:event(), create(){}},
   };
   connect(Object.assign(async () => { calls++; return wait.promise; }, {assertReloadable(){}}));
   const reload = {op:"reload",session:"installer",from};
   const send = (id,payload) => port.onMessage.fire({id,payload,deadline:Date.now()+5000});
+  await send(0,{op:"status"});
+  assert.match(port.replies.at(-1).error,/managed Pi Browse/);
+  manifest.version_name = from;
   const pending = send(1,{op:"click"});
   await send(2,reload);
   assert.match(port.replies.at(-1).error,/busy/);

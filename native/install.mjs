@@ -70,10 +70,7 @@ if (mode === "--status" || mode === "--reload") {
       try {
         await request({op:"reload",session:"installer",from:live}, signal, false);
       } catch (error) {
-        if (!(error instanceof Error)) throw error;
-        if (/Unknown browse operation/.test(error.message))
-          throw Error("Old extension: reload Pi Browse once in chrome://extensions.");
-        if (!/disconnected|ECONNRESET|EPIPE/.test(error.message)) throw error;
+        if (!(error instanceof Error) || !/disconnected|ECONNRESET|EPIPE/.test(error.message)) throw error;
       }
       while (live !== info.version_name && !signal.aborted) {
         await sleep(250);
@@ -121,9 +118,8 @@ exec ${quote(process.execPath)} ${quote(join(runtime, "host.mjs"))} "$@"
 }
 console.log(`${label}
 Native Messaging ready: ${manifest}
-For updates, keep Developer mode on and run this installer with --reload.
-On first upgrade or if disconnected, enable or reload Pi Browse in chrome://extensions.
-Only for migration, remove the old project copy first.
-If missing: turn on Developer mode (top right), click Load unpacked and select:
+Open chrome://extensions and keep Developer mode on.
+Click Load unpacked and select the folder below, or enable Pi Browse if already installed:
 ${extension}
-Confirm Pi Browse is enabled. In Pi ask: “List only Chrome tabs matching pi-browse-connection-check.” No matching tabs also confirms the connection. If still disconnected, check Chrome's extension Errors and that chrome://version → Profile Path is under ${profile}.`);
+In Pi ask: “List only Chrome tabs matching pi-browse-connection-check.” No matches also confirms the connection.
+If still disconnected, check extension errors and that chrome://version → Profile Path is under ${profile}.`);

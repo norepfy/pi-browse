@@ -9,6 +9,8 @@ import { privateDir } from "./paths.mjs";
 
 /** @import { Socket } from "node:net" */
 
+export class SetupRequired extends Error {}
+
 // Distinguish lost replies after dispatch from local failures and explicit
 // host rejections, without guessing from OS- or browser-specific messages.
 export class MissingReply extends Error {
@@ -90,7 +92,7 @@ export async function request(payload, signal, prepare = true) {
       const output = prepared.stdout?.trim();
       const detail = prepared.error?.message || prepared.stderr?.trim();
       if (prepared.status !== 0) throw Error(`Chrome not connected; setup failed${detail ? `: ${detail}` : ""}`);
-      throw Error(`Chrome not connected.\n${output}`);
+      throw new SetupRequired(`Chrome not connected.\n${output}`);
     }
     socket.write(data);
     awaitingReply = true;

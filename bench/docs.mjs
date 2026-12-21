@@ -17,7 +17,7 @@ const config = { model:"opencode/deepseek-v4.1-flash", thinking:"low", codemode:
 
 // Wrap execute, not the schema: no additional model hints or write-capable calls.
 function readOnly(register, pi) {
-  register({ registerTool(tool) {
+  register({ registerCommand() {}, registerTool(tool) {
     pi.registerTool({ ...tool, execute(id, args, ...rest) {
       if (!["tabs","see","read","rows","diff"].includes(args.op)) throw Error("Read only");
       return tool.execute(id, args, ...rest);

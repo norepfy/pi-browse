@@ -7,18 +7,30 @@ import test from "node:test";
 import { promisify } from "node:util";
 import { isolated, launch, until } from "../bench/chrome.mjs";
 import { request } from "../native/client.mjs";
+import register from "../src/index.ts";
 
 // Run in a new Node process, with no inherited tab handles or module state.
 async function client(mode) {
   const session = process.cwd();
   const list = { session, op: "tabs", match: "Team draft" };
-  if (mode === "setup") {
-    await assert.rejects(request(list), error => {
-      assert.match(error.message, /chrome:\/\/extensions/);
-      assert.match(error.message, /Load unpacked/);
-      console.log(error.message.split("\n").find(line => line.startsWith("/") && line.endsWith("/chrome")));
-      return true;
-    });
+  if (mode === "setup" || mode === "check") {
+    const commands = new Map();
+    register({ registerTool() {}, registerCommand: (name, command) => commands.set(name, command) });
+    const notices = [];
+    await commands.get("pi-browse-setup").handler("", { ui: {
+      notify: (message, level) => notices.push({ message, level }),
+    } });
+    assert.equal(notices.length, 1);
+    const [{ message, level }] = notices;
+    assert.equal(level, "info", message);
+    if (mode === "setup") {
+      assert.match(message, /chrome:\/\/extensions/);
+      assert.match(message, /Load unpacked/);
+      assert.match(message, /\/pi-browse-setup/);
+      console.log(message.split("\n").find(line => line.startsWith("/") && line.endsWith("/chrome")));
+    } else {
+      assert.match(message, /Chrome 已连接/);
+    }
     return;
   }
   // Never let automatic setup repair a missing registration on restart.
@@ -51,6 +63,7 @@ if (process.argv[2] === "--client") await client(process.argv[3]);
 else test("fresh projects resume the right signed-in draft and reuse registration after Chrome restart", async t => {
   const home = mkdtempSync("/tmp/browse-resume-");
   const env = isolated(home);
+  process.env.PI_BROWSE_DIR = env.PI_BROWSE_DIR;
   const server = createServer((req, res) => {
     res.setHeader("Content-Type", "text/html");
     if (req.url === "/login") {
@@ -81,6 +94,8 @@ else test("fresh projects resume the right signed-in draft and reuse registratio
   const extension = await run("alpha", "setup");
   assert.equal(extension, env.PI_BROWSE_DIR + "/chrome");
   chrome = await launch(env, extension);
+  await until(() => request({ op: "status", session: "installer" }, undefined, false).catch(() => false), "Chrome startup");
+  await run("alpha", "check");
   await chrome.open(base + "/login");
   async function seed(value) {
     const id = await chrome.open(base + "/draft");

@@ -68,7 +68,7 @@ test("same-tab writers, human edits and a lost submission reply", async t => {
   const fresh = await observe("one");
   assert.match(fresh.view, /human/);
   let tool;
-  register({registerTool:t=>{tool=t;}});
+  register({ registerCommand() {}, registerTool: t => tool = t });
   const run = async (op,tab,args={}) => (await tool.execute("id",{op,tab,...args},undefined,undefined,
     {sessionManager:{getSessionId:()=>"one"}})).content[0].text;
   writeFileSync(marker, "");

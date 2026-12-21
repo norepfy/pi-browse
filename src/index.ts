@@ -5,7 +5,7 @@ import { join, basename } from "node:path";
 import { homedir } from "node:os";
 import { createHash, type Hash } from "node:crypto";
 import { operations, validate, type Command } from "../chrome/protocol.js";
-import { MissingReply, request } from "../native/client.mjs";
+import { MissingReply, request, SetupRequired } from "../native/client.mjs";
 
 const fields = {
   ref: Type.Optional(Type.String()),
@@ -221,6 +221,20 @@ export async function observe(cmd: Command, send: (command:Command)=>Promise<unk
 }
 
 export default function browse(pi: ExtensionAPI) {
+  pi.registerCommand("pi-browse-setup", {
+    description: "配置 pi-browse 或检查 Chrome 连接",
+    async handler(_args, ctx) {
+      try {
+        const version = await request({ op: "status", session: "installer" }, ctx.signal);
+        if (typeof version !== "string" || !version.trim()) throw Error("Invalid Pi Browse version");
+        ctx.ui.notify(`Chrome 已连接（Pi Browse ${version}）`, "info");
+      } catch (error) {
+        ctx.ui.notify(error instanceof Error ? error.message : String(error),
+          error instanceof SetupRequired ? "info" : "error");
+      }
+    },
+  });
+
   const journals = new Map<string, ReturnType<typeof journal>>();
   pi.registerTool({
     name: "browse",

@@ -100,6 +100,13 @@ export async function page(cmd) {
     /** @param {Control} el */
     const owner = el => el.form === undefined ? el.closest("form") : el.form;
     /** @param {Control} el */
+    function inputScope(el) {
+      if (!is(el,"input") || !["text","search"].includes(el.type)) return "";
+      const landmark = el.closest("header,nav,footer")?.localName;
+      const table = el.ariaControlsElements?.some(node => node.matches("table,[role=grid],[role=table]"));
+      return [landmark && "in=" + landmark, table && "controls=table"].filter(Boolean).join(" ");
+    }
+    /** @param {Control} el */
     const region = el => el.closest("details," + records);
     /** @param {Element|null} el */
     const regionKey = el => JSON.stringify(el && ["id","data-key","data-id","aria-rowindex"].map(k=>el.getAttribute(k)));
@@ -111,7 +118,7 @@ export async function page(cmd) {
       const options = is(el,"select")
         ? Array.from(el.options, o => [o.value, o.label, o.matches(":disabled")]) : null;
       return JSON.stringify([el.ownerDocument.URL, el.localName, el.type, el.id, el.name, el.href, el.getAttribute("role"),
-        label, options, owner(el)?.action, el.getAttribute("formaction"), el.getAttribute("aria-controls"), el.getAttribute("aria-current"),
+        label, inputScope(el), options, owner(el)?.action, el.getAttribute("formaction"), el.getAttribute("aria-controls"), el.getAttribute("aria-current"),
         html(row) ? [row.id, row.dataset.id, row.dataset.key, row.getAttribute("aria-rowindex"), row.innerText] : null,
         el.checked, el.indeterminate, el.getAttribute("aria-checked"), el.getAttribute("aria-pressed")]);
     }
@@ -231,6 +238,7 @@ export async function page(cmd) {
       } else if (el.isContentEditable) {
         parts.push(JSON.stringify(editorText(el)));
       }
+      parts.push(inputScope(el));
       if (disabled(el)) parts.push("disabled");
       if (readonly(el)) parts.push("readonly");
       if (is(el,"summary") && el.parentElement instanceof HTMLDetailsElement)
@@ -549,7 +557,8 @@ export async function page(cmd) {
       if (!scroller) return {error:"No scroll target."};
       const before = scroller.scrollTop;
       scroller.scrollBy({top:dy,behavior:"instant"});
-      return {text:"Scrolled " + (scroller.scrollTop-before) + "px; verify loaded content."};
+      const visibility = scroller.ownerDocument.hidden ? " Hidden tab; lazy loading may need activate(tab)." : "";
+      return {text:"Scrolled " + (scroller.scrollTop-before) + "px; verify loaded content." + visibility};
     }
     if (op === "scroll" && ref === undefined) return scroll();
 

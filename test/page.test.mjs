@@ -385,6 +385,17 @@ inPage("crop rejects partial cover outside the center and overlays above a shado
   check(await shot()!==original);
 });
 
+inPage("distinguish site search from a table filter and reject a changed scope",async()=>{
+  document.body.innerHTML='<header><form><input placeholder="Search..."></form></header>'+
+    '<main><label>Search: <input type=search aria-controls="grid"></label><table id=grid><tr><td>Row</td></tr></table></main>';
+  const result=await see({match:"Search"});
+  check(result.includes('Search... "" in=header') && result.includes('Search: "" controls=table'));
+  const ref=refOf(result,"controls=table");
+  const input=document.querySelector("main input");
+  document.querySelector("header").append(input.parentNode);
+  check((await run("fill",{ref,value:"item"})).error && input.value==="");
+});
+
 inPage("page scroll needs no arbitrary control; invalid refs do not fall back to page scroll",async()=>{
   document.body.style.height="5000px";
   const reply=await run("scroll",{value:"300"});

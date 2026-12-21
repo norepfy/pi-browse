@@ -1,4 +1,4 @@
-/** @typedef {"armClick"|"confirm"} InputPhase */
+/** @typedef {"armClick"|"confirm"|"verifyUpload"} InputPhase */
 
 // Shared by the Pi schema and service worker. Keep Chrome and Node APIs out
 // of this module: the isolated page receives only validated commands.
@@ -39,8 +39,8 @@ export function validate(cmd) {
     throw Error("Prose is a read-only see option.");
   if (cmd.active !== undefined && (cmd.op !== "open" || typeof cmd.active !== "boolean"))
     throw Error("active is a boolean for open only.");
-  if (cmd.trusted !== undefined && (typeof cmd.trusted !== "boolean" || !["click","fill","press"].includes(cmd.op)))
-    throw Error("trusted is a boolean for click, fill or press only.");
+  if (cmd.trusted !== undefined && (typeof cmd.trusted !== "boolean" || !["click","fill","press","upload"].includes(cmd.op)))
+    throw Error("trusted is a boolean for click, fill, press or upload only.");
   for (const key of /** @type {const} */ (["tab", "ref", "match", "value"]))
     if (cmd[key] !== undefined && typeof cmd[key] !== "string") throw Error("Expected string " + key);
   if (cmd.op === "rows" && !cmd.match?.trim()) throw Error("rows requires a record identifier in match.");

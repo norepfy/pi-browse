@@ -163,6 +163,37 @@ test("hidden drag rechecks both targets after focus and releases focus once",asy
   }
 });
 
+test("trusted file selection fails closed on missing permission, wrong world, replacement or lost reply",async t=>{
+  const original = Object.getOwnPropertyDescriptor(globalThis,"chrome");
+  t.after(()=>{if(original) Object.defineProperty(globalThis,"chrome",original);else delete globalThis.chrome;});
+  for (const fault of ["permission","foreign","replacement","lost"]) {
+    globalThis.chrome={runtime:{id:"test"},extension:{isAllowedFileSchemeAccess:async()=>fault!=="permission"}};
+    const contexts=new Set(),calls=[];
+    const debug=debugging({
+      onDetach:{addListener(){}},
+      onEvent:{addListener:f=>contexts.add(f),removeListener:f=>contexts.delete(f)},
+      attach:async()=>{},detach:async()=>{},
+      async sendCommand(source,method,params){
+        calls.push(method);
+        if(method==="Runtime.enable") for (const emit of contexts) emit(source,"Runtime.executionContextCreated",
+          {context:{uniqueId:"world",origin:"chrome-extension://"+(fault==="foreign"?"other":"test"),auxData:{type:"isolated"}}});
+        if(method==="Runtime.evaluate")return {result:{subtype:"node",objectId:"file-input"}};
+        if(method==="DOM.setFileInputFiles"){
+          assert.equal(params.objectId,"file-input");
+          throw Error("sensitive native /path/to/file");
+        }
+      }
+    });
+    const cmd={op:"upload",trusted:true,file:"/private/.upload-Ab1234/demo.txt",value:"demo.txt"};
+    await assert.rejects(debug.run(1,"owner","https://example.test",cmd,async()=>{},async phase=>{
+      if(fault==="replacement"&&phase==="verifyUpload") throw Error("changed");
+      return "ok";
+    }),/does not allow|unique upload|changed|unconfirmed/);
+    assert.equal(calls.filter(m=>m==="DOM.setFileInputFiles").length,fault==="lost"?1:0);
+    if(fault==="permission")assert.deepEqual(calls,[]);
+  }
+});
+
 test("hidden trusted click: never replay; failed focus cleanup stops trace and quarantines writes until detached",async()=>{
   for (const fault of ["enable","restore","detach","none"]) {
     const calls=[];

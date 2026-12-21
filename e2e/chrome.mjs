@@ -205,6 +205,19 @@ test("real signed-in Chrome: preserve drafts, inspect one failed POST, fail clos
   assert.equal(await chrome.evaluate(target,"attachment.files[0].text()"),"abc");
   await assert.rejects(call("scroll",owned,{ref:gate,value:"400"}),/Previous action/);
   assert.match(await call("diff",owned),/selected/);
+  await chrome.evaluate(target,`attachment.value=""; window.fileEvents=[];
+    attachment.oninput=e=>fileEvents.push([e.type,e.isTrusted]);
+    attachment.onchange=e=>{fileEvents.push([e.type,e.isTrusted]); if(e.isTrusted)statusline.textContent="Accepted";};true`);
+  const upload = {ref:ref(await call("see",owned),"attachment"),value:"demo.txt",file:"YWJj",trusted:true};
+  assert.match(await call("upload",owned,upload),/server upload not confirmed/);
+  assert.deepEqual(await chrome.evaluate(target,"[fileEvents,statusline.textContent,attachment.files[0].name]"),
+    [[["input",true],["change",true]],"Accepted","demo.txt"]);
+  assert.equal(await chrome.evaluate(target,"attachment.files[0].text()"),"abc");
+  await assert.rejects(call("upload",owned,upload),/Previous action/);
+  await call("see",owned);
+  await assert.rejects(call("upload",owned,{...upload,ref:ref(await call("see",owned),"attachment")}),/empty file/);
+  await call("see",owned);
+  assert.equal(await chrome.evaluate(target,"fileEvents.length"),2);
   await call("scroll",owned,{ref:gate,value:"400"});
   assert.equal(await chrome.evaluate(target,"scrollY"),400);
   await assert.rejects(call("close",owned),/draft/);

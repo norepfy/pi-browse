@@ -68,6 +68,14 @@ export function debugging(api, timeoutMs) {
       return "Trace cleared.";
     }
     if (previous && op === "trace") throw Error("Trace already running. Use logs or stop.");
+    if (op === "upload") {
+      if (previous) throw Error("Stop the trace before a trusted upload.");
+      if (!cmd.trusted || !cmd.file?.startsWith("/") || !cmd.file.endsWith("/"+value) ||
+          !/\/\.upload-[a-zA-Z0-9]{6}\/[^/]+$/.test(cmd.file))
+        throw Error("Missing native upload snapshot. Check the installed version.");
+      if (!await chrome.extension.isAllowedFileSchemeAccess())
+        throw Error("Chrome does not allow trusted file selection. No file selected.");
+    }
     const target = {tabId:id};
     const connection = previous ?? {owner};
     if (!previous) {
@@ -104,6 +112,34 @@ export function debugging(api, timeoutMs) {
         await check();
         connection.timer = setTimeout(() => { void release(id); }, 60_000);
         return "Tracing for 60s. Read logs, then stop.";
+      }
+      if (op === "upload") {
+        // Resolve the exact previously inspected node in our isolated world.
+        // Never target a selector, the active field, or a page-provided object.
+        await locate();
+        /** @type {string[]} */
+        const worlds = [];
+        /** @type {Parameters<typeof api.onEvent.addListener>[0]} */
+        const onContext = (source,method,args) => {
+          if (source.tabId !== id || method !== "Runtime.executionContextCreated") return;
+          const {context} = /** @type {{context?:{origin:string,uniqueId:string,auxData?:{type:string}}}} */ (args ?? {});
+          if (context?.origin === "chrome-extension://" + chrome.runtime.id &&
+              context.auxData?.type === "isolated" && context.uniqueId) worlds.push(context.uniqueId);
+        };
+        api.onEvent.addListener(onContext);
+        try { await send("Runtime.enable",{}); }
+        finally { api.onEvent.removeListener(onContext); }
+        if (worlds.length !== 1) throw Error("No unique upload context. No file selected.");
+        const {result} = /** @type {{result?:{objectId?:string,subtype?:string}}} */ (await send("Runtime.evaluate",{
+          uniqueContextId:worlds[0], expression:"document[Symbol.for('pi-browse')]?.upload?.node.deref()"
+        }));
+        if (result?.subtype !== "node" || !result.objectId) throw Error("Upload target unavailable.");
+        await locate("verifyUpload");
+        await check();
+        await api.sendCommand(target,"DOM.setFileInputFiles",{objectId:result.objectId,files:[cmd.file]})
+          .catch(()=>{ throw Error("Trusted selection unconfirmed. Inspect before continuing; do not repeat."); });
+        await check();
+        return await locate("confirm");
       }
       if (op === "shot") {
         const targetView = await bounded(locate(), "Screenshot target");

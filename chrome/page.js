@@ -11,7 +11,7 @@ export async function page(cmd) {
   /** @typedef {HTMLElement & Partial<Pick<HTMLInputElement, "value"|"name"|"type"|"form"|"labels"|"alt"|"placeholder"|"checked"|"indeterminate"|"readOnly"|"required"|"validity"|"validationMessage"|"autocomplete">> & {href?:string}} Control
    * @typedef {{key:string, root:Document|ShadowRoot, owner:HTMLFormElement|null, draft:string|boolean|undefined, ref:string, region:Element|null, regionKey:string, published:boolean, recheck?:boolean, trustedEdit?:{seen:boolean,signal:AbortSignal}, partial?:{line:string, end:number}, fields:Control[]}} Entry
    * @typedef {{session:string,ref:string,nav:WeakRef<HTMLElement>,table:WeakRef<HTMLTableElement>,rows:WeakSet<Element>,number:string,next:string}} Pager
-   * @typedef {{next:number, views:Map<string, WeakMap<Element, Entry>>, pager?:Pager, click?:{session:string,ref:string,count:number,controller:AbortController}}} State */
+   * @typedef {{next:number, views:Map<string, WeakMap<Element, Entry>>, pager?:Pager, upload?:{node:WeakRef<HTMLInputElement>,session:string,ref:string,changes:number,signal:AbortSignal}, click?:{session:string,ref:string,count:number,controller:AbortController}}} State */
   try {
     const { op, ref, session, value, match = "", offset = 0, limit = 4000 } = cmd;
     const samePage = () => cmd.expectedUrl === undefined || location.href === cmd.expectedUrl;
@@ -536,6 +536,16 @@ export async function page(cmd) {
     const entry = nodes.get(el);
     const current = () => connected(el) && samePage() && visible(el) &&
       sameControl(el, entry);
+    if (confirm && op === "upload") {
+      const receipt = state.upload;
+      delete state.upload;
+      if (!cmd.trusted || !entry?.published || !current() || !is(el,"input") ||
+          !receipt || receipt.session !== session || receipt.ref !== ref || receipt.signal.aborted ||
+          receipt.node.deref() !== el || receipt.changes !== 1 || el.files?.length !== 1 || el.files[0].name !== value)
+        return {error:"Trusted selection unconfirmed. Check the page; do not repeat."};
+      entry.draft = draft(el);
+      return afterInput("Trusted file selection observed; server upload not confirmed.");
+    }
     const needsEdit = value === "" || (is(el,"input") && el.type === "email");
     if (confirm) {
       const edit = entry?.trustedEdit;
@@ -594,8 +604,21 @@ export async function page(cmd) {
       return {text:"Scrolled " + (scroller.scrollTop-before) + "px; verify loaded content."};
     }
     if (op === "upload") {
-      if (!is(el,"input") || el.type!=="file" || el.files?.length || !value || typeof cmd.file !== "string")
+      if (!is(el,"input") || el.type!=="file" || el.files?.length || !value || !ref || el.webkitdirectory)
         return {error:"Need an empty file input and one staged file."};
+      if (cmd.trusted) {
+        if (cmd.phase === "verifyUpload") {
+          const receipt = state.upload;
+          if (!receipt || receipt.session !== session || receipt.ref !== ref || receipt.signal.aborted ||
+              receipt.node.deref() !== el || receipt.changes) return {error:"Upload target changed. Use see."};
+          return {text:"Ready."};
+        }
+        const receipt = state.upload = {node:new WeakRef(el),session,ref,changes:0,signal:AbortSignal.timeout(10_000)};
+        el.addEventListener("change",event=>{ if (event.isTrusted) receipt.changes++; },
+          {capture:true,signal:receipt.signal});
+        return {text:"Bound."};
+      }
+      if (typeof cmd.file !== "string") return {error:"Need staged bytes."};
       const transfer = new DataTransfer();
       const bytes = Uint8Array.from(atob(cmd.file), c=>c.charCodeAt(0));
       transfer.items.add(new File([bytes],value));

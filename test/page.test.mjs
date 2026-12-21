@@ -515,6 +515,27 @@ inPage("trusted fill refuses masked drafts and unverifiable clears", async () =>
   }
 });
 
+inPage("trusted upload never follows a replacement, overwrites a selection or accepts synthetic change", async () => {
+  for (const fault of ["clone","selected","synthetic","disabled","challenge"]) {
+    document.body.innerHTML='<input type=file id=staged>';
+    const el=document.querySelector("input");
+    const args={ref:refOf(await see(),"staged"),value:"item.txt",trusted:true};
+    check((await run("upload",args)).text==="Bound.");
+    if(fault==="clone") el.replaceWith(el.cloneNode(true));
+    if(fault==="disabled") el.disabled=true;
+    if(fault==="challenge") document.body.insertAdjacentHTML("beforeend","<h1>Access denied</h1>");
+    if(["selected","synthetic"].includes(fault)){
+      const data=new DataTransfer();
+      data.items.add(new File(["human"],args.value));
+      el.files=data.files;
+      el.dispatchEvent(new Event("change"));
+    }
+    const phase=fault==="synthetic"?"confirm":"verifyUpload";
+    check((await run("upload",{...args,phase})).error, fault);
+    if(el.files?.length) check(await el.files[0].text()==="human");
+  }
+});
+
 inPage("trusted fill confirmation catches newly visible verification", async () => {
   document.body.innerHTML = '<input aria-label="Query"><input name="captcha" hidden>';
   const ref = refOf(await see(), "Query");

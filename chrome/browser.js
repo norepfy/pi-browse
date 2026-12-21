@@ -335,7 +335,7 @@ export function createBrowser(api) {
         // Chrome checks documentId on dispatch as well, closing the getFrame/navigation race.
         const [injection] = await api.scripting.executeScript({
           target,
-          world: "ISOLATED", func: page, args: [{ ...cmd, checkRef, phase, op:rows?"rows":cmd.op==="diff"?"see":cmd.op, session: tab + ":" + revision, expectedUrl: url }],
+          world: "ISOLATED", func: page, args: [{ ...cmd, file:cmd.trusted ? undefined : cmd.file, checkRef, phase, op:rows?"rows":cmd.op==="diff"?"see":cmd.op, session: tab + ":" + revision, expectedUrl: url }],
         }).catch(() => { throw new Error(stale); });
         const result = injection?.result;
         if (injection?.documentId !== documentId || !result) throw new Error(stale);

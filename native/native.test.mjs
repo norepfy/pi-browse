@@ -86,6 +86,25 @@ test("private, origin-bound installation; reject unsafe directories and endpoint
   await assert.rejects(request(null), /private directory/);
 });
 
+test("trusted uploads use private immutable copies, never a caller path",async t=>{
+  const {dir,start}=setup(t);
+  const {child,next,reply}=await start();
+  const cmd={op:"upload",trusted:true,value:"report.txt",file:"YWJj"};
+  const result=request(cmd);
+  const {id,payload}=await next();
+  const path=payload.file;
+  assert.ok(path.startsWith(dir+"/.upload-") && path.endsWith("/report.txt"));
+  assert.equal(readFileSync(path,"utf8"),"abc");
+  assert.equal(lstatSync(path).mode & 0o777,0o600);
+  reply({id,value:"ok"});
+  assert.equal(await result,"ok");
+  for (const patch of [{value:"../other"},{value:"/absolute"},{file:"/tmp/other.txt"}])
+    await assert.rejects(request({...cmd,...patch}),/staged/);
+  child.stdin.end();
+  await once(child,"exit");
+  assert.throws(()=>readFileSync(path),{code:"ENOENT"});
+});
+
 test("concurrent requests, out-of-order, split and coalesced replies", { timeout: 5000 }, async t => {
   const { start, dir, sockets } = setup(t);
   const { child, next } = await start();

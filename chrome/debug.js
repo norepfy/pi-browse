@@ -152,8 +152,14 @@ export function debugging(api, timeoutMs) {
           uniqueContextId:worlds[0], expression:value, returnByValue:true,
           awaitPromise:true, timeout:8000, silent:true
         }),"Page JS").catch(()=>{ throw Error(uncertain); });
-        await check();
-        await locate();
+        try {
+          await check();
+          await locate();
+        } catch (error) {
+          // Navigation or a late access check can lose a successful dispatch.
+          const stop = error instanceof Error && error.message.startsWith("STOP:") ? error.message + "\n" : "";
+          throw Error(stop + uncertain);
+        }
         const {exceptionDetails,result} = /** @type {{exceptionDetails?:{lineNumber:number},result?:{type:string,value?:unknown,unserializableValue?:string}}} */ (reply);
         if (exceptionDetails) throw Error("JS exception on line " + (exceptionDetails.lineNumber+1) + ". " + uncertain);
         if (!result) throw Error(uncertain);

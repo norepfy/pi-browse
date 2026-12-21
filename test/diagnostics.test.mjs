@@ -165,7 +165,7 @@ test("hidden drag rechecks both targets after focus and releases focus once",asy
 });
 
 test("eval pins the main world and never retries a lost or ambiguous result",async()=>{
-  for (const fault of ["ok","ambiguous","moved","lost","timeout"]) {
+  for (const fault of ["ok","ambiguous","moved","blocked","lost","timeout"]) {
     const listeners=new Set(), evals=[];
     let moved=false;
     const api={
@@ -192,9 +192,17 @@ test("eval pins the main world and never retries a lost or ambiguous result",asy
       }
     };
     const task=debugging(api,25).run(2,"owner","https://example.org",{op:"eval",value:"[42]"},
-      async()=>{if(moved)throw Error("changed")},async()=>"ok");
+      async()=>{if(moved)throw Error("private details")},async()=>{
+        if (fault==="blocked" && evals.length) throw Error("STOP: verification");
+        return "ok";
+      });
     if(fault==="ok")assert.equal(await task,"[42]");
-    else await assert.rejects(task,/unique page|changed|outcome unknown/);
+    else if (fault==="ambiguous") await assert.rejects(task,/unique page/);
+    else await assert.rejects(task,error=>{
+      assert.equal(error.message,(fault==="blocked" ? "STOP: verification\n" : "")+
+        "JS outcome unknown; inspect with see, do not repeat.");
+      return true;
+    });
     assert.equal(evals.length,fault==="ambiguous"?0:1);
     for(const args of evals)assert.equal(args.uniqueContextId,"page");
   }

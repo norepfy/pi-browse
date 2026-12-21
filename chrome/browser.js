@@ -169,9 +169,17 @@ export function createBrowser(api) {
     for (const [key, h] of handles) {
       if (h.session === session && h.id === id && h.documentId === documentId && h.url === url) return key;
     }
+    if (handles.size >= 2048) {
+      // Never discard an unresolved write or an active debugger owner.
+      for (const [key,h] of handles) {
+        if (h.needsCheck || h.inspecting || busy.has(h.id) || debug?.owner(h.id) === key) continue;
+        handles.delete(key);
+        break;
+      }
+      if (handles.size >= 2048) throw Error("No idle tab handles. Finish pending actions first.");
+    }
     const key = id + "-" + crypto.randomUUID().slice(0, 13);
     handles.set(key, { session, id, documentId, url, revision: 0, inspecting: 0 });
-    trim(handles, 2048);
     return key;
   }
 

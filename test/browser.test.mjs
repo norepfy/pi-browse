@@ -45,6 +45,16 @@ test("open creates a background tab unless explicitly asked to activate it", asy
   assert.deepEqual(created, [false, true, false].map(active => ({ url: tab.url, active })));
 });
 
+test("handle pressure cannot evict an unverified action",async()=>{
+  const {key,call}=fixture();
+  const first=await key();
+  await call("see",first);
+  await call("click",first);
+  for(let i=0;i<2049;i++) await key("other-"+i);
+  assert.equal(await key(),first);
+  await assert.rejects(call("click",first),/Previous action/);
+});
+
 test("only a live document handle from the calling session may dispatch", async () => {
   const { api, call, calls, key, frame } = fixture();
   const tab = await key();

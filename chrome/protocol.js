@@ -11,7 +11,7 @@ export const operations = {
   fill:  { kind: "write",   requires: ["tab", "ref", "value"] },
   click: { kind: "write",   requires: ["tab", "ref"] },
   press: { kind: "write",   requires: ["tab", "ref", "value"] },
-  wait:  { kind: "wait",    requires: ["tab", "match"] },
+  wait:  { kind: "wait",    requires: ["tab"] },
   near:  { kind: "inspect", requires: ["tab","ref"] },
   rows:  { kind: "inspect", requires: ["tab", "match"] },
   diff:  { kind: "inspect", requires: ["tab"] },
@@ -61,7 +61,13 @@ export function validate(cmd) {
     throw Error("Use a screenshot ref or full, not both.");
   if (cmd.op === "shot" && cmd.value !== undefined && cmd.value !== "full")
     throw Error("Omit value for viewport or use full.");
-  if (cmd.op === "wait" && cmd.value !== undefined && cmd.value !== "control")
-    throw Error("Omit value for text or use control.");
+  if (cmd.op === "wait") {
+    if (cmd.match === undefined) {
+      if (!cmd.value || !/^[1-9]\d{0,3}$/.test(cmd.value) || Number(cmd.value) > 5000)
+        throw Error("wait requires match or value=1..5000 ms.");
+    } else if (!cmd.match.trim() || (cmd.value !== undefined && cmd.value !== "control")) {
+      throw Error("Use nonempty match with value omitted for text or control for controls.");
+    }
+  }
   return rule.kind;
 }

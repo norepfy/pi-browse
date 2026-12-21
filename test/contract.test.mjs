@@ -5,6 +5,15 @@ import { preProcessFile } from "typescript";
 import register, { prose } from "../src/index.ts";
 import { operations, validate } from "../chrome/protocol.js";
 
+test("wait delay requires tab and integer milliseconds without match", () => {
+  const cmd = { session: "s", op: "wait", tab: "t", value: "1" };
+  for (const value of ["1", "5000"]) assert.equal(validate({ ...cmd, value }), "wait");
+  for (const value of [undefined, "control", "", 1, "0", "5001", "-1", "1.5", "1e3", " 1"])
+    assert.throws(() => validate({ ...cmd, value }));
+  for (const match of ["", " ", "receipt"]) assert.throws(() => validate({ ...cmd, match }));
+  assert.throws(() => validate({ ...cmd, tab: undefined }));
+});
+
 test("Pi advertises the worker contract; invalid writes fail before dispatch", () => {
   const tools = [];
   register({ registerTool: tool => tools.push(tool) });

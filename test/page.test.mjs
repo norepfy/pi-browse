@@ -359,6 +359,17 @@ inPage("insert literal text in an empty editor without overwriting a draft or at
   check((await fill(refOf(await see(), "Chat"))).error && editor.innerText === "on focus");
 });
 
+inPage("wait delay reports only elapsed time and rechecks page and STOP", async () => {
+  document.body.textContent = "receipt";
+  const pause = () => run("wait", {value:"40", expectedUrl:location.href});
+  const start = performance.now();
+  check((await pause()).text === "Waited 40 ms." && performance.now() - start >= 40);
+  setTimeout(() => location.hash = "changed", 5);
+  check((await pause()).error?.includes("Page changed"));
+  setTimeout(() => document.title = "Access denied", 5);
+  check((await pause()).error?.startsWith("STOP:"));
+});
+
 inPage("wait for rendered text, not hidden text or source; timeout is an error", async () => {
   document.body.innerHTML = '<p hidden>Receipt</p><div style="opacity:0">Receipt</div>';
   const p = document.querySelector("p");

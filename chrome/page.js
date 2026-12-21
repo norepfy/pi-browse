@@ -551,16 +551,25 @@ export async function page(cmd) {
       return { text: stopped ? halt + "\n" + slice : slice, checked, stopped, complete };
     }
     if (op === "wait") {
-      if (!needle) return { error: "wait requires match." };
-      const until = Date.now() + 5000;
-      do {
+      const delay = cmd.match === undefined ? Number(value) : 0;
+      if (!needle && !(Number.isInteger(delay) && delay >= 1 && delay <= 5000))
+        return { error: "wait requires match or value=1..5000 ms." };
+      const until = performance.now() + (delay || 5000);
+      while (true) {
         if (!samePage()) return { error: "Page changed during wait." };
         if (restriction()) return {error:halt};
-        const text = snapshot();
-        if (controlFound) return { text: "Visible enabled control found." };
-        if (text) return { text: "Text found." };
-        await sleep(250);
-      } while (Date.now() < until);
+        const remaining = until - performance.now();
+        if (remaining <= 0) {
+          if (delay) return { text: `Waited ${delay} ms.` };
+          break;
+        }
+        if (!delay) {
+          const text = snapshot();
+          if (controlFound) return { text: "Visible enabled control found." };
+          if (text) return { text: "Text found." };
+        }
+        await sleep(Math.min(250, Math.ceil(remaining)));
+      }
       return { error: waitingControl ? "Timed out waiting for visible enabled control." : "Timed out waiting for text." };
     }
 

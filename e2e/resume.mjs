@@ -101,7 +101,7 @@ else test("fresh projects resume the right signed-in draft and reuse registratio
   } };
   const footer = () => statuses.get("pi-browse");
   await hooks.session_start({}, ctx);
-  await until(() => footer()?.includes("未连接"), "initial offline footer");
+  await until(() => footer() === "🔌 Chrome", "initial offline footer");
   const offline = footer();
   assert.equal(existsSync(env.PI_BROWSE_DIR), false, "footer must not run setup");
   const extension = await run("alpha", "setup");

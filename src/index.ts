@@ -244,7 +244,7 @@ export default function browse(pi: ExtensionAPI) {
         connected = online;
         ctx.ui.setStatus("pi-browse", online
           ? ctx.ui.theme.fg("accent", "🌐 Chrome")
-          : ctx.ui.theme.fg("dim", "🔌 Chrome 未连接"));
+          : ctx.ui.theme.fg("dim", "🔌 Chrome"));
       }
       timer = setTimeout(refresh, 3000).unref();
     }

@@ -103,7 +103,7 @@ async function trial(arm, site, suite, iteration) {
       target = workTarget;
       if (phase === "idle") checks.noTools = result.tools?.length === 0;
       const row = {
-        iteration, arm, suite, phase, piVersion, chrome: browser.product, baseline: arm === "chrome" ? piChrome : lite,
+        iteration, arm, suite, phase, piVersion, chrome: browser.product, baseline: args.arm === "pair" ? "previous" : arm === "chrome" ? piChrome : lite,
         ...config, prompt, ...result, checks, writes, beforeExit:beforeExit?.checks,
         success: !!result.complete && !result.failure && Object.keys(checks).length > 0
           && Object.values(checks).every(value => value === true),

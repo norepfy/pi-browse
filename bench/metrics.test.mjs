@@ -28,6 +28,52 @@ test("counts final usage once per attempt, cache, retries, and nested usage", ()
   assert.ok(r.complete);
 });
 
+test("browse traces match overlapping calls and never retain untrusted strings", () => {
+  const m = meter();
+  for (const op of ["click", "logs", "private"]) {
+    m.event({type:"tool_execution_start", toolName:"browse", toolCallId:op, args:{op,value:"private"}});
+  }
+  const result = {content:[{type:"text",text:"No trace for this document. private"}]};
+  m.event({type:"tool_execution_end", toolCallId:"logs", isError:true, result});
+  m.event({type:"tool_execution_end", toolCallId:"click", isError:false, result});
+  assert.deepEqual(m.result().browse, [
+    {op:"click",status:"ok"}, {op:"logs",status:"trace"}, {op:"unknown",status:"pending"},
+  ]);
+  assert.equal(m.result().rounds,0);
+});
+
+test("overlapping outer reads report only coarse modes and UTF-16 text lengths on success", () => {
+  const m = meter();
+  const start = (id, op, args = {}) => m.event({
+    type: "tool_execution_start", toolName: "browse", toolCallId: id,
+    args: { op, tab: "private-tab", ref: "private-ref", ...args },
+  });
+  const finish = (id, content, isError = false) => m.event({
+    type: "tool_execution_end", toolCallId: id, isError, result: { content },
+  });
+  const text = text => ({ type: "text", text });
+  start("private-id", "see", { offset: 0, match: "  " });
+  start("b", "rows", { match: "private-query" });
+  start("c", "read", { value: "https://private.example", offset: 98765 });
+  start("d", "see", { match: "private-query", offset: 54321 });
+  start("e", "read", { match: "private-query" });
+  start("f", "rows", { match: "private-query" });
+  finish("d", [text("private"), { type: "image", data: "private" }, text("😀")]);
+  finish("e", [text("timeout: private-error")], true);
+  finish("c", []);
+  finish("b", [text("😀")]);
+  finish("private-id", [text("abc")]);
+  assert.deepEqual(m.result().browse, [
+    { op: "see", status: "ok", mode: "first", chars: 3 },
+    { op: "rows", status: "ok", mode: "match", chars: 2 },
+    { op: "read", status: "ok", mode: "continuation", chars: 0 },
+    { op: "see", status: "ok", mode: "filtered-continuation", chars: 9 },
+    { op: "read", status: "timeout" },
+    { op: "rows", status: "pending" },
+  ]);
+  assert.doesNotMatch(JSON.stringify(m.result()), /private|98765|54321|😀|abc/);
+});
+
 test("cost per success includes failed trials, no divide-by-zero or missing-as-free", () => {
   const ok = { arm: "a", phase: "first", tokens: 100, rounds: 2, complete: true, success: true };
   const fail = { ...ok, success: false, tokens: 400, rounds: 7 };

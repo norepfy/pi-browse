@@ -47,6 +47,306 @@ function inPage(name, scenario) {
   });
 }
 
+inPage("native modal scopes reads and blocks published background refs, not non-modal dialogs", async () => {
+  document.body.innerHTML = `<button>Save</button><input aria-label="Draft" value="keep">
+    <dialog><button>Save</button></dialog><dialog><button>Confirm</button></dialog>`;
+  const [first, second] = document.querySelectorAll("dialog");
+  const [background, save] = document.querySelectorAll("button");
+  let wrong = 0, right = 0;
+  background.onclick = () => wrong++;
+  save.onclick = () => right++;
+  const before = await see();
+  const ref = refOf(before,"Save"), draft = refOf(before,"Draft");
+  first.showModal();
+  // No intermediate read: a dialog may have opened between batch steps.
+  check((await run("click",{ref})).error && !wrong, "clicked behind a modal");
+  check((await run("fill",{ref:draft,value:"bad"})).error && document.querySelector("input").value === "keep");
+  check((await run("near",{ref})).error);
+  check((await run("scroll",{value:"100"})).error);
+  const modal = await see();
+  check(!modal.includes("keep") && modal.split("Save").length === 2,modal);
+  const inside = refOf(modal,"Save");
+  check(inside !== ref && (await run("click",{ref:inside})).text && right === 1);
+  const recovery = await see({recoveryPrefix:""});
+  check(recovery.includes("keep") && recovery.includes("Save"),recovery);
+  check((await run("click",{ref})).error && !wrong);
+  second.showModal();
+  document.activeElement.blur();
+  const top = await see();
+  check(top.includes("Confirm") && !top.includes("Save"),top);
+  check((await run("click",{ref:inside})).error && right === 1);
+  second.close();
+  first.close();
+  // Opening order, not DOM order, determines which dialog is active.
+  second.showModal();
+  first.showModal();
+  check(!(await see()).includes("Confirm"));
+  first.close();
+  second.close();
+  first.show();
+  check((await see()).includes("Draft"));
+  check((await run("click",{ref:refOf(await see(),"Save")})).text && wrong === 1);
+});
+
+inPage("click readback shows only new linked overlay prose, never drafts or a new action grant", async () => {
+  for (const mode of ["command","popover","aria"]) {
+    const attrs = mode === "command" ? 'commandfor="panel" command="show-modal"' :
+      mode === "popover" ? 'popovertarget="panel"' : 'aria-controls="panel"';
+    document.body.innerHTML = `<button ${attrs}>Open</button>
+      <dialog id="panel" ${mode === "popover" ? "popover" : ""}>
+        <p>Check order 184</p><input value="secret"><textarea>secret</textarea>
+        <div contenteditable>secret</div><button>Delete</button>
+      </dialog><p>Unrelated</p>`;
+    const button = document.querySelector("button"), panel = document.querySelector("dialog");
+    if (mode === "aria") button.onclick = () => panel.showModal();
+    const ref = refOf(await see(),"Open");
+    check((await run("click",{ref})).text && panel.matches(":modal,:popover-open"));
+    const reply = await run("near",{ref,checkRef:ref});
+    check(reply.text?.includes("Check order 184") && !/secret|Unrelated|Delete/.test(reply.text),JSON.stringify(reply));
+    if (mode !== "popover") check(!reply.checked && !reply.text.includes("[r"));
+    check((await run("click",{ref})).error);
+    check((await see()).includes("Delete"));
+  }
+});
+
+inPage("retargeting commandForElement invalidates a ref even with an empty commandfor attribute", async () => {
+  document.body.innerHTML = '<button command="show-modal">Open</button><dialog>A</dialog><dialog>B</dialog>';
+  const button = document.querySelector("button"), [a,b] = document.querySelectorAll("dialog");
+  let clicks = 0;
+  button.onclick = () => clicks++;
+  button.commandForElement = a;
+  check(button.getAttribute("commandfor") === "" && button.commandForElement === a);
+  const ref = refOf(await see(),"Open");
+  button.commandForElement = b;
+  check(button.getAttribute("commandfor") === "" && button.commandForElement === b);
+  const result = await run("click",{ref});
+  check(result.error && !clicks && !a.open && !b.open, JSON.stringify({clicks,first:a.open,second:b.open}));
+});
+
+inPage("reparenting a pointer inside a submit button invalidates its ref", async () => {
+  document.body.innerHTML = '<form><span style="cursor:pointer">Info</span></form>';
+  const form = document.querySelector("form"), pointer = form.querySelector("span");
+  let clicks = 0, submits = 0;
+  pointer.addEventListener("click", () => clicks++);
+  form.onsubmit = e => { e.preventDefault(); submits++; };
+  const ref = refOf(await see(),"Info");
+  const button = document.createElement("button");
+  form.append(button);
+  button.append(pointer);
+  const result = await run("click",{ref});
+  check(result.error && !clicks && !submits, JSON.stringify({clicks,submits}));
+});
+
+inPage("seeing a covering modal does not reauthorize its opener after human dismissal", async () => {
+  document.body.innerHTML = '<button commandfor="panel" command="show-modal">Send</button><dialog id="panel">Processing</dialog>';
+  const panel = document.querySelector("dialog");
+  let clicks = 0;
+  document.querySelector("button").onclick = () => clicks++;
+  const ref = refOf(await see(),"Send");
+  check((await run("click",{ref})).text && clicks === 1 && panel.matches(":modal"));
+  await run("near",{ref,checkRef:ref});
+  const modal = await see({checkRef:ref});
+  check(modal.includes("Processing") && !modal.includes("Send"),modal);
+  panel.close();
+  const retry = await run("click",{ref});
+  check(retry.error && clicks === 1 && !panel.open, JSON.stringify({clicks,reopened:panel.open}));
+  const fresh = refOf(await see(),"Send");
+  check((await run("click",{ref:fresh})).text && clicks === 2 && panel.matches(":modal"));
+});
+
+inPage("no automatic preview for unrelated, already open or replaced overlays", async () => {
+  for (const fault of ["unrelated","before","replace","after","no receipt"]) {
+    document.body.innerHTML = '<button aria-controls="panel">Open</button><div id="panel" popover>private</div>';
+    const button = document.querySelector("button"), panel = document.querySelector("#panel");
+    if (fault === "unrelated") button.removeAttribute("aria-controls");
+    if (fault === "before") panel.showPopover();
+    button.onclick = () => {
+      if (fault === "after") panel.replaceWith(panel.cloneNode(true));
+      document.querySelector("#panel").showPopover();
+    };
+    const ref = refOf(await see(),"Open");
+    if (fault === "replace") panel.replaceWith(panel.cloneNode(true));
+    const click = await run("click",{ref});
+    if (fault === "replace") { check(click.error && !document.querySelector(":popover-open")); continue; }
+    check(click.text);
+    const reply = await run("near",{ref,checkRef:fault === "no receipt" ? undefined : ref});
+    check(!reply.text?.includes("private"),fault);
+  }
+});
+
+inPage("dense action lists page at a complete line without authorizing omitted controls", async () => {
+  const list = Array.from({length:80},(_,i) =>
+    `<article>Order #${i+1} with supporting description <button>Edit #${i+1}</button></article>`).join("");
+  document.body.innerHTML = '<p role="status">Current</p><section>' + list + '</section>';
+  const full = await see({limit:20000,recoveryPrefix:""});
+  const last = refOf(full,"Edit #80");
+  const opts = {limit:20000,session:"B"};
+  const preview = await run("see",opts);
+  check(!preview.complete && preview.text.includes("Current") && preview.text.includes("Edit #1") &&
+    !preview.text.includes("Edit #80") && preview.text.includes("rows(match)"),preview.text.slice(-140));
+  const offset = Number(preview.text.match(/more: see offset=(\d+)/)?.[1]);
+  check(offset && offset < 2000);
+  const pending = await run("see",{...opts,checkRef:"page",session:"C"});
+  check(pending.complete && pending.text.includes("Edit #80"));
+  let stitched = preview.text.slice(0,offset);
+  for (;;) {
+    const tail = await see({...opts,offset:stitched.length});
+    const next = tail.match(/\n… more: see offset=(\d+)/);
+    if (!next) { stitched += tail; break; }
+    check(next.index > 0 && Number(next[1]) === stitched.length + next.index);
+    stitched += tail.slice(0,next.index);
+    check(stitched.length < 20000);
+  }
+  check(stitched.replace(/\[r\d+\]/g,"[]") === full.replace(/\[r\d+\]/g,"[]"));
+  const ref = refOf(stitched,"Edit #80");
+  check(ref !== last);
+  // Fresh view: knowing the id of an omitted node is not a read.
+  const first = await see({...opts,session:"D"});
+  const unseen = "r" + (Number(refOf(first,"Edit #1").slice(1))+79);
+  check((await run("click",{ref:unseen,session:"D"})).error);
+  const chosen = await run("rows",{session:"D",match:"Order #80"});
+  check(refOf(chosen.text,"Edit #80")===unseen && (await run("click",{ref:unseen,session:"D"})).text);
+  check((await see({...opts,match:"Edit #80"})).includes("Edit #80"));
+  check((await see({...opts,prose:true,match:"Order #80"})).includes("Order #80"));
+  document.body.innerHTML=list.replaceAll("button","span");
+  check((await run("see",opts)).complete);
+});
+
+inPage("large action results stay bounded across continuation and broad filters", async () => {
+  document.body.innerHTML = "<h1>Queue</h1>" + Array.from({length:170},(_,i) =>
+    `<article>Record ${i+1} · supporting text <button>Review ticket ${i+1}</button></article>`).join("");
+  const marker = /\n… more: (?:see|rows) offset=(\d+)/;
+  const front = await see({limit:850});
+  check(front.includes("rows(match)") && marker.test(front),front.slice(-140));
+  for (const [op,match] of [["see",""],["see","ticket"],["rows","Record"]]) {
+    const opts = {match,limit:20000};
+    const full = await run(op,{...opts,checkRef:"page"});
+    check(full.complete && full.text.includes("ticket 170"));
+    let offset = 0, pages = 0, joined = "";
+    for (;;) {
+      const part = await run(op,{...opts,offset});
+      ++pages;
+      const next = marker.exec(part.text);
+      check(!part.complete && pages <= 25 && part.text.length < 2200,op+" "+pages+" "+part.text.length);
+      if (!next) { joined += part.text; break; }
+      check(next.index > 0 && offset + next.index === Number(next[1]));
+      joined += part.text.slice(0,next.index);
+      offset = Number(next[1]);
+    }
+    check(pages > 2 && joined === full.text,op+" "+pages);
+  }
+  const hit = await run("rows",{match:"Record 170",limit:20000});
+  check(hit.complete && hit.text.includes("Review ticket 170") && !hit.text.includes("ticket 169"));
+  const continued = await run("see",{offset:850,limit:20000,session:"next"});
+  check(continued.text.length < 2200 && !continued.text.includes("ticket 170"));
+  const first = continued.text.match(/\[(r\d+)\] button Review ticket (\d+)\n/);
+  check(first);
+  const last = "r"+(Number(first[1].slice(1))+170-Number(first[2]));
+  check((await run("click",{session:"next",ref:last})).error);
+});
+
+inPage("dense prose pages at 40 sibling records with an exact continuation and no action grants", async () => {
+  const lines = Array.from({length:40},(_,i) =>
+    `Order #${i+1} 📦 awaiting review by the shipping team before dispatch to the customer on Friday.`);
+  document.body.innerHTML = lines.map((line,i) =>
+    `<article>${line} <button>Edit #${i+1}</button></article>`).join("");
+  const opts = {prose:true,limit:20000};
+  const full = [document.title,...lines].join("\n");
+  const preview = await run("see",opts);
+  const marker = preview.text.match(/\n… more: see offset=(\d+)/);
+  check(!preview.complete && marker,preview.text.slice(-140));
+  const offset = Number(marker[1]);
+  check(offset === marker.index && offset >= 850 && offset < 2000,"bad preview offset: " + offset);
+  const prefix = preview.text.slice(0,offset);
+  check(prefix.includes(lines[9]) && (prefix.endsWith("\n") || full[offset] === "\n"));
+  const tail = await see({...opts,offset});
+  check(prefix + tail === full,"prose continuation skipped, repeated or truncated text");
+  check(await see({...opts,match:"Order #"}) === full,"matching prose was shortened");
+  for (const ref of ["r1","r40"]) check((await run("click",{ref})).error,"prose armed " + ref);
+  check(refOf(await see({match:"Edit #1"}),"Edit #1") === "r1","prose consumed refs");
+});
+
+inPage("prose keeps plain articles and separate subthreshold action lists intact", async () => {
+  const lines = Array.from({length:78},(_,i) => `Section ${i+1}: supporting details and further reading.`);
+  const full = [document.title,...lines].join("\n");
+  const read = () => see({prose:true,limit:20000});
+  document.body.innerHTML = lines.map(line => `<article>${line}</article>`).join("");
+  check(await read() === full,"plain articles were shortened");
+  const list = rows => "<section>" + rows.map(line =>
+    `<article>${line}<button>Edit</button><button>Save</button></article>`).join("") + "</section>";
+  document.body.innerHTML = list(lines.slice(0,39)) + list(lines.slice(39));
+  check(await read() === full,"counted buttons or records across different parents");
+});
+
+inPage("a modal on a dense page fits in the first preview without hiding recovery evidence", async () => {
+  document.body.innerHTML = Array.from({length:200},(_,i) =>
+    "<div>Order " + i + " <button>Save</button></div>").join("") +
+    "<dialog>Order 184 <button>Save</button></dialog>";
+  document.querySelector("dialog").showModal();
+  const preview = await run("see",{limit:850});
+  check(preview.complete && preview.text.includes("Order 184") && preview.text.split("Save").length === 2);
+  const recovery = await run("see",{limit:850,recoveryPrefix:""});
+  check(!recovery.complete && recovery.text.includes("Order 0") && recovery.text.includes("… more:"));
+  document.body.insertAdjacentHTML("afterbegin",'<h1>429 Too Many Requests</h1>');
+  check((await see()).startsWith("STOP:"));
+  check((await run("click",{ref:refOf(preview.text,"Save")})).error.startsWith("STOP:"));
+});
+
+inPage("an input handler opening a modal cancels the synthetic follow-up change", async () => {
+  document.body.innerHTML = '<input aria-label="Query"><dialog>Confirm</dialog>';
+  const field = document.querySelector("input");
+  let changes = 0;
+  field.oninput = () => document.querySelector("dialog").showModal();
+  field.onchange = () => changes++;
+  const ref = refOf(await see(),"Query");
+  const result = await run("fill",{ref,value:"new"});
+  check(result.error && !changes && field.value === "new",JSON.stringify(result));
+});
+
+inPage("modal boundaries cross open shadow roots and stop at the enclosing frame", async () => {
+  document.body.innerHTML = '<button>Outside</button><iframe></iframe><div></div>';
+  const frame = document.querySelector("iframe").contentDocument;
+  frame.body.innerHTML = '<button>Within</button><dialog><button>Frame action</button></dialog>';
+  const shadow = document.querySelector("div").attachShadow({mode:"open"});
+  shadow.innerHTML = '<dialog><slot></slot></dialog>';
+  shadow.host.innerHTML = '<button>Slotted</button>';
+  const original = await see();
+  const ref = refOf(original,"Outside"), child = refOf(original,"Within");
+  frame.querySelector("dialog").showModal();
+  const text = await see();
+  check(text.includes("Outside") && !text.includes("Within") && text.includes("Frame action"), text);
+  check((await run("click",{ref:child})).error && (await run("click",{ref})).text);
+  const nested = refOf(text,"Frame action");
+  shadow.querySelector("dialog").showModal();
+  check((await run("click",{ref:nested})).error && (await run("click",{ref})).error);
+  const active = await see();
+  check(!active.includes("Outside") && !active.includes("Frame action"),active);
+  check((await run("click",{ref:refOf(active,"Slotted")})).text);
+});
+
+inPage("pointer-only widget has one ref, never inherited decorations or nested controls", async () => {
+  document.body.innerHTML = `<style>.pointer{cursor:pointer}</style>
+    <div class="pointer"><span>Custom</span></div>
+    <div class="pointer"><button>Standard</button></div>
+    <label class="pointer" for="f">Name</label><input id="f">
+    <span class="pointer" hidden>Hidden</span><div>Plain</div>`;
+  const widget = document.querySelector("div");
+  let clicks = 0;
+  widget.addEventListener("click", () => clicks++);
+  const text = await see();
+  check(text.includes("clickable Custom") && (text.match(/clickable/g) || []).length === 1, text);
+  check(text.includes("button Standard") && !text.includes("Hidden"), text);
+  const ref = refOf(text,"Custom");
+  check((await run("wait",{match:"Custom",value:"control"})).text);
+  check((await run("click",{ref,trusted:true})).text);
+  check((await run("click",{ref})).text && clicks === 1);
+  widget.style.cursor = "auto";
+  check((await run("click",{ref})).error && clicks === 1);
+  widget.tabIndex = 0;
+  check((await run("click",{ref})).error && clicks === 1);
+  check(refOf(await see(),"Custom") !== ref);
+});
+
 inPage("live draft, labels, states, feedback, hidden data and character paging", async () => {
   document.body.innerHTML = `
     <h2>Expense</h2><label>Purpose <input></label>
@@ -729,6 +1029,97 @@ inPage("a replaced page button can report a changed page marker but cannot hand 
   }
 });
 
+inPage("click readback publishes a fillable ref for a delayed adjacent text input", async () => {
+  document.body.innerHTML = '<button aria-controls="nick">Edit</button> <input id="nick" type="text" aria-label="Nickname" hidden>';
+  const button = document.querySelector("button"), input = button.nextElementSibling;
+  button.onclick = () => setTimeout(() => { input.hidden = false; }, 100);
+  const before = await see();
+  check(!before.includes("Nickname"),before);
+  const ref = refOf(before,"Edit");
+  check((await run("click",{ref})).text);
+  // Match the automatic click preview delay in src/index.ts.
+  await new Promise(resolve => setTimeout(resolve,120));
+  const after = await run("near",{ref,checkRef:ref});
+  check(after.checked && after.text,JSON.stringify(after));
+  const field = refOf(after.text,"Nickname");
+  check(field !== ref,after.text);
+  const filled = await run("fill",{ref:field,value:"Alex"});
+  check(filled.text && input.value === "Alex",JSON.stringify(filled));
+});
+
+inPage("a revealed input can be found by type even without a label", async () => {
+  document.body.innerHTML = '<button aria-controls="nickname">Edit</button><input id="nickname" hidden>';
+  const field = document.querySelector("input");
+  document.querySelector("button").onclick = () => field.hidden = false;
+  const ref = refOf(await see(),"Edit");
+  check((await run("click",{ref})).text);
+  const result = await run("near",{ref,checkRef:ref});
+  check(/text input.*newly visible/.test(result.text),result.text);
+  const found = await see({match:"input"});
+  check(!found.includes("newly visible") && refOf(found,"nickname") === refOf(result.text,"nickname"));
+  check((await run("wait",{match:"text input",value:"control"})).text);
+});
+
+inPage("adjacency alone never authorizes filling or discloses an indirect draft label", async () => {
+  for (const target of ["other","unbound","linked"]) {
+    const binding = target === "unbound" ? "" : 'aria-controls="' + (target === "other" ? "panel" : "nick") + '"';
+    document.body.innerHTML = '<button ' + binding + '>Toggle</button><input hidden id="nick" aria-labelledby="note">' +
+      '<div id="panel"></div><div id="note" hidden>Label <span contenteditable>PRIVATE-DRAFT</span></div>';
+    const button = document.querySelector("button");
+    const input = document.querySelector("input");
+    const ref = refOf(await see(),"Toggle");
+    check((await run("click",{ref})).text);
+    input.hidden = false;
+    const after = await run("near",{ref,checkRef:ref});
+    check(after.text && !/PRIVATE-DRAFT|nick|Label/.test(after.text),JSON.stringify(after));
+    check(!after.text.split("\n").some(line => line.startsWith("[") && !line.startsWith("["+ref+"]")));
+    const predicted = "r"+(Number(ref.slice(1))+1);
+    check((await run("fill",{ref:predicted,value:"overwrite"})).error && !input.value);
+    const explicit = await see({match:"text input"});
+    check(!explicit.includes("PRIVATE-DRAFT") && refOf(explicit,"nick"));
+  }
+});
+
+inPage("a pending reveal cannot cross a new modal or expose a late draft", async () => {
+  for (const change of ["modal","draft","navigation"]) {
+    document.body.innerHTML = '<button>Edit</button><input hidden aria-label="Nickname"><dialog>Confirm</dialog>';
+    const input = document.querySelector("input");
+    const ref = refOf(await see(),"Edit");
+    const href = location.href;
+    check((await run("click",{ref})).text);
+    const pending = run("near",{ref,checkRef:ref,expectedUrl:href});
+    setTimeout(() => {
+      if (change === "modal") document.querySelector("dialog").showModal();
+      if (change === "draft") input.value = "human draft";
+      if (change === "navigation") location.hash = "elsewhere";
+      input.hidden = false;
+    },20);
+    const result = await pending;
+    check(!/Nickname|human draft/.test(result.text ?? "") && input.hidden === false,change);
+    if (change !== "draft") check(result.error,JSON.stringify(result));
+  }
+});
+
+inPage("click readback excludes replaced, prefilled, password and independently revealed adjacent inputs", async () => {
+  for (const fault of ["replacement","nonempty","password","no click"]) {
+    document.body.innerHTML = '<button>Edit</button> <input type="text" aria-label="Nickname" hidden>';
+    const button = document.querySelector("button"), input = button.nextElementSibling;
+    button.onclick = () => {
+      if (fault === "replacement") input.replaceWith(input.cloneNode());
+      if (fault === "nonempty") input.value = "private draft";
+      if (fault === "password") input.type = "password";
+      button.nextElementSibling.hidden = false;
+    };
+    const ref = refOf(await see(),"Edit");
+    if (fault === "no click") input.hidden = false;
+    else check((await run("click",{ref})).text,fault);
+    const after = await run("near",{ref,checkRef:ref});
+    check(after.text && !/Nickname|private draft|password/.test(after.text) &&
+      !after.text.split("\n").some(line => line.startsWith("[") && !line.startsWith("[" + ref + "]")),
+      fault + ": " + JSON.stringify(after));
+  }
+});
+
 inPage("scoped readback reports new controls but keeps neighboring drafts and nested records private", async () => {
   document.body.innerHTML = `
     <article data-id="A"><button>Expand</button>
@@ -753,6 +1144,51 @@ inPage("scoped readback reports new controls but keeps neighboring drafts and ne
   check((await run("near",{ref:"r9999"})).error);
 });
 
+inPage("clearing a linked filter reports a changed plain status, never nearby records", async () => {
+  for (const mode of ["plain","replaced","unlinked","unchanged","control"]) {
+    document.body.innerHTML = '<input type=search value="A" aria-controls="tbl">' +
+      '<table id=tbl aria-describedby="status"><tbody><tr><td>A</td></tr></tbody></table>' +
+      '<div id=status role=status>Before</div>';
+    const input = document.querySelector("input");
+    const status = document.querySelector("#status");
+    input.oninput = () => {
+      document.querySelector("tbody").innerHTML += "<tr><td>Other account</td></tr>";
+      if (mode === "replaced") status.replaceWith(status.cloneNode(true));
+      if (mode === "unlinked") document.querySelector("table").removeAttribute("aria-describedby");
+      if (mode === "control") status.innerHTML = "<textarea>Private</textarea>";
+      else if (mode !== "unchanged") document.querySelector("#status").textContent = "2 total";
+    };
+    const ref = refOf(await see(),"search");
+    const result = await run("fill",{ref,value:""});
+    check(result.text && !/Before|Other account|Private/.test(result.text),JSON.stringify(result));
+    check(result.text.includes("2 total") === (mode==="plain"),mode);
+  }
+});
+
+inPage("near flags a changed disclosure once without exposing or opening it", async () => {
+  for (const change of ["child","text","elsewhere","replacement","none"]) {
+    document.body.innerHTML = `<form><button type="button">Submit</button></form>
+      <details><summary>History</summary><p>private</p></details>
+      <details><summary>Other</summary><p>private</p></details>`;
+    const [panel,other] = document.querySelectorAll("details");
+    const ref = refOf(await see(), "Submit");
+    check((await run("click",{ref})).text);
+    if (change === "child") panel.lastElementChild.textContent = "secret";
+    if (change === "text") panel.lastElementChild.firstChild.data = "secret";
+    if (change === "elsewhere") other.lastElementChild.textContent = "secret";
+    if (change === "replacement") {
+      panel.lastElementChild.textContent = "secret";
+      panel.replaceWith(panel.cloneNode(true));
+    }
+    await Promise.resolve();
+    const read = () => run("near",{ref,checkRef:ref});
+    const after = await read();
+    check(after.checked && !/secret|private|Other/.test(after.text) && !document.querySelector("details[open]"),after.text);
+    check(after.text.includes("recently changed") === ["child","text"].includes(change),change + ": " + after.text);
+    check(!(await read()).text.includes("recently changed"));
+  }
+});
+
 inPage("near does not read other cards via a form, or expand a disclosure", async () => {
   document.body.innerHTML=`<form>
     <article><button type=button>Save A</button><output>A OK</output></article>
@@ -767,6 +1203,13 @@ inPage("near does not read other cards via a form, or expand a disclosure", asyn
   const other=await near("Check");
   check(other.text.includes("Ready") && other.text.includes("History collapsed") &&
     !/unrelated|A OK/.test(other.text), other.text);
+  check(other.text.includes("History collapsed (click to expand)") &&
+    !document.querySelector("details").open && !initial.includes("click to expand"),other.text);
+  const disclosure=refOf(other.text,"History");
+  check((await run("click",{ref:disclosure})).text);
+  const expanded=await run("near",{ref:disclosure,checkRef:disclosure});
+  check(expanded.text.includes("History expanded") && expanded.text.includes("unrelated hidden") &&
+    !expanded.text.includes("click to expand"),expanded.text);
   const anchor=refOf(initial,"Check");
   document.querySelector("form").replaceWith(document.querySelector("form").cloneNode(true));
   check((await run("near",{ref:anchor})).error);

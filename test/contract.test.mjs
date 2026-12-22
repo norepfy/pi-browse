@@ -141,7 +141,9 @@ test("recovery requires consecutive slices on the same handle and rejects late r
   const cmd={op:"click",session:"s",tab:"7-aa",ref:"r1"};
   await assert.rejects(record.single("7",cmd,async()=>{throw new MissingReply(Error("lost"));}));
   const see=(offset,tab=cmd.tab)=>({session:"s",op:"see",tab,offset,limit:2});
-  record.inspect("7",see(0))("ab\n… more: see offset=2");
+  const start=see(0);
+  record.inspect("7",start)("ab\n… more: see offset=2");
+  assert.equal(start.recoveryPrefix,"");
   for(const args of [see(2,"7-bb"),see(1),see(4)]) assert.equal(record.inspect("7",args),undefined);
   const late=record.inspect("7",see(2));
   record.inspect("7",see(0))("cd\n… more: see offset=2");

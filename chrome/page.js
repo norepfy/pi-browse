@@ -1,6 +1,6 @@
 // Serialized by executeScript into the document's ISOLATED world. Open shadows and same-origin frames;
 // visibility isn't hit testing, and DOM events aren't trusted keyboard/mouse input.
-// see pages the current snapshot (UTF-16 offsets); wait polls visible text and enabled control names, not drafts.
+// see pages the current snapshot (UTF-16 offsets); wait polls visible text and enabled control names or exact kinds, not drafts.
 // fill supports text-like fields, single selects and plain text in empty editing hosts.
 // press sends keydown/up with KeyboardEvent.key, not native defaults such as submit.
 // Unchanged nodes can still acquire new JS handlers. Always verify application effects.
@@ -9,9 +9,9 @@ export async function page(cmd) {
   // Native controls share a small optional surface; narrow to a concrete
   // element before mutation. Types disappear when Chrome serializes page().
   /** @typedef {HTMLElement & Partial<Pick<HTMLInputElement, "value"|"name"|"type"|"form"|"labels"|"alt"|"placeholder"|"checked"|"indeterminate"|"readOnly"|"required"|"validity"|"validationMessage"|"autocomplete">> & {href?:string}} Control
-   * @typedef {{key:string, root:Document|ShadowRoot, owner:HTMLFormElement|null, draft:string|boolean|undefined, ref:string, region:Element|null, regionKey:string, published:boolean, recheck?:boolean, trustedEdit?:{seen:boolean,signal:AbortSignal}, partial?:{line:string, end:number}, fields:Control[]}} Entry
+   * @typedef {{key:string, root:Document|ShadowRoot, owner:HTMLFormElement|null, draft:string|boolean|undefined, ref:string, region:Element|null, regionKey:string, published:boolean, overlay?:WeakRef<HTMLElement>, opening?:boolean, takeChange?:()=>HTMLDetailsElement|undefined, reveal?:{node:WeakRef<HTMLInputElement>,until:number}, recheck?:boolean, trustedEdit?:{seen:boolean,signal:AbortSignal}, partial?:{line:string, end:number}, fields:Control[]}} Entry
    * @typedef {{session:string,ref:string,nav:WeakRef<HTMLElement>,table:WeakRef<HTMLTableElement>,rows:WeakSet<Element>,number:string,next:string}} Pager
-   * @typedef {{next:number, views:Map<string, WeakMap<Element, Entry>>, pager?:Pager, upload?:{ticket:string,node:WeakRef<HTMLInputElement>,session:string,ref:string,changes:number,signal:AbortSignal}, click?:{session:string,ref:string,count:number,controller:AbortController}}} State */
+   * @typedef {{next:number, selections?:WeakMap<HTMLSelectElement,HTMLOptionElement|null>, views:Map<string, WeakMap<Element, Entry>>, pager?:Pager, upload?:{ticket:string,node:WeakRef<HTMLInputElement>,session:string,ref:string,changes:number,signal:AbortSignal}, click?:{session:string,ref:string,count:number,controller:AbortController}}} State */
   try {
     const { op, ref, session, value, match = "", offset = 0, limit = 4000 } = cmd;
     const samePage = () => cmd.expectedUrl === undefined || location.href === cmd.expectedUrl;
@@ -54,6 +54,21 @@ export async function page(cmd) {
     const controls = '[draggable=true],a[href],button,input,textarea,select,summary,[onclick],[tabindex]:not([tabindex="-1"]),' +
       '[contenteditable]:not([contenteditable=false]),[role=button],[role=link],[role=tab],[role=checkbox],' +
       '[role=radio],[role=switch],[role=menuitem],[role=option],[role=combobox],[role=textbox]';
+    // A CSS pointer is a hint, not evidence of an event listener. Only
+    // promote a named wrapper, never its inherited icons or native controls.
+    /** @param {HTMLElement} el @param {CSSStyleDeclaration} [style] */
+    function pointerWidget(el, style = getComputedStyle(el)) {
+      if (!(is(el,"div") || is(el,"span")) || style.cursor !== "pointer") return false;
+      // The nearest activatable ancestor can also be across a slot or host.
+      for (let parent = composedParent(el); parent; parent = composedParent(parent)) {
+        if (parent.matches(controls + ",label,[aria-hidden=true]")) return false;
+      }
+      return style.pointerEvents !== "none" &&
+        style.display !== "contents" && !el.shadowRoot && !el.isContentEditable &&
+        (!el.parentElement || getComputedStyle(el.parentElement).cursor !== "pointer") &&
+        !el.querySelector(controls + ",label,iframe,slot") &&
+        (el.matches("[aria-label],[aria-labelledby],[title]") || !!clean(el.innerText)) && !!name(el);
+    }
     /** @param {string|null|undefined} s */
     const clean = s => (s || "").replace(/\s+/g, " ").trim();
     const needle = clean(match).toLowerCase();
@@ -92,7 +107,13 @@ export async function page(cmd) {
       const button = is(el,"input") && /^(submit|button|reset)$/.test(el.type);
       const text = el.matches("input,textarea,select") || el.isContentEditable || el.querySelector(controls)
         ? "" : clean(el.innerText);
-      const label = clean(ids.map(id => rootOf(el).getElementById(id)?.textContent).join(" ")) ||
+      const label = clean(ids.map(id => {
+        const target = rootOf(el).getElementById(id);
+        // textContent includes hidden descendants, even other editors.
+        const editor = "input,textarea,select,[contenteditable],[role=textbox]";
+        if (!target || target.closest(editor) || target.querySelector(editor)) return "";
+        return target.textContent;
+      }).join(" ")) ||
         clean(el.getAttribute("aria-label")) ||
         clean(Array.from(el.labels || [], l => l.innerText.replace(el.innerText, "")).join(" "));
       if (label && text && label !== text) return label + " " + text;
@@ -111,6 +132,44 @@ export async function page(cmd) {
     }
     /** @param {Control} el */
     const region = el => el.closest("details," + records);
+    // Scope a deferred reveal to the same, previously hidden, empty text
+    // input. No forms, values, password fields or unassociated siblings.
+    /** @param {Control} el @param {Entry} entry */
+    function adjacentInput(el,entry) {
+      if (entry.region || entry.owner || !(is(el,"button") || (is(el,"input") && el.type === "button"))) return;
+      const next = el.nextElementSibling;
+      if (el.matches("[commandfor],[popovertarget]") || (el.hasAttribute("aria-controls") &&
+          (el.ariaControlsElements?.length !== 1 || el.ariaControlsElements[0] !== next))) return;
+      if (next && is(next,"input") && next.type === "text" && !next.form && !next.value &&
+          !next.defaultValue && !password(next) && !disabled(next) && !next.readOnly) return next;
+    }
+    /** @param {Control} el @param {Entry} entry */
+    function disclosure(el, entry) {
+      const next = !entry.region && (entry.owner ?? el).nextElementSibling;
+      if (next && is(next,"details") && !next.open) return next;
+    }
+    // A click can update a neighboring disclosure without opening it. Keep
+    // only a change bit for the next readback, not hidden text or mutations.
+    /** @param {Control} el @param {Entry} entry */
+    function watchDisclosure(el, entry) {
+      entry.takeChange?.();
+      const panel = disclosure(el,entry);
+      if (!panel) return;
+      let changed = false;
+      const observer = new MutationObserver(() => {
+        changed = true;
+        observer.disconnect();
+      });
+      observer.observe(panel,{subtree:true,childList:true,characterData:true});
+      const take = () => {
+        observer.disconnect();
+        clearTimeout(timer);
+        delete entry.takeChange;
+        return changed ? panel : undefined;
+      };
+      const timer = setTimeout(take,2000);
+      entry.takeChange = take;
+    }
     /** @param {Element|null} el */
     const regionKey = el => JSON.stringify(el && ["id","data-key","data-id","aria-rowindex"].map(k=>el.getAttribute(k)));
     /** @param {Control} el */
@@ -120,14 +179,28 @@ export async function page(cmd) {
       // selecting an existing option changes only the draft, not this mapping.
       const options = is(el,"select")
         ? Array.from(el.options, o => [o.value, o.label, o.matches(":disabled")]) : null;
-      return JSON.stringify([el.ownerDocument.URL, el.localName, el.type, el.id, el.name, el.href, el.getAttribute("role"),
+      return JSON.stringify([el.ownerDocument.URL, el.localName, el.type, el.id, el.name, el.href, el.getAttribute("role"), el.matches(controls),
+        el.getAttribute("command"), el.getAttribute("commandfor"), el.getAttribute("popovertarget"), el.getAttribute("popovertargetaction"),
         label, inputScope(el), options, owner(el)?.action, el.getAttribute("formaction"), el.getAttribute("aria-controls"), el.getAttribute("aria-current"),
         html(row) ? [row.id, row.dataset.id, row.dataset.key, row.getAttribute("aria-rowindex"), row.innerText] : null,
         el.checked, el.indeterminate, el.getAttribute("aria-checked"), el.getAttribute("aria-pressed")]);
     }
+    // Bind explicit disclosure targets by node, not just id. A replacement
+    // between see and click must not receive the old button's command.
+    /** @param {Control} el */
+    function overlay(el) {
+      if (!el.matches("[commandfor],[popovertarget],[aria-controls]")) return;
+      // Assigning the IDL property directly leaves commandfor="".
+      const command = /** @type {Control & {commandForElement?:Element|null}} */ (el).commandForElement;
+      const target = command ?? (is(el,"button") || is(el,"input") ? el.popoverTargetElement : null) ??
+        (el.ariaControlsElements?.length === 1 ? el.ariaControlsElements[0] : null);
+      if (html(target) && target.matches("dialog,[popover]")) return target;
+    }
     /** @param {Control} el @param {Entry|undefined} entry */
     function sameControl(el, entry, key = identity(el)) {
-      return entry?.key === key && sameRegion(el,entry);
+      if (entry?.key !== key || !sameRegion(el,entry)) return false;
+      const panel = overlay(el);
+      return panel ? panel === entry.overlay?.deref() : !entry.overlay;
     }
     /** @param {Control} el @param {Entry} entry */
     function sameRegion(el, entry) {
@@ -154,7 +227,8 @@ export async function page(cmd) {
       if (old && sameControl(el, old, key) && old.draft === value) return old.ref;
       const box = region(el);
       const id = "r" + state.next++;
-      nodes.set(el, { key, root:rootOf(el), owner: owner(el), region:box, regionKey:regionKey(box), recheck:old?.recheck, draft: value, ref: id, published: false, fields: [] });
+      const target = overlay(el);
+      nodes.set(el, { key, overlay:target && new WeakRef(target), root:rootOf(el), owner: owner(el), region:box, regionKey:regionKey(box), recheck:old?.recheck, draft: value, ref: id, published: false, fields: [] });
       return id;
     }
     /** @param {Element} el */
@@ -222,10 +296,20 @@ export async function page(cmd) {
       }
       return lines.join("\n");
     }
+    // A bare "text" followed by a fallback id is easy to mistake for
+    // static prose. Make the interactive type discoverable without a label.
+    /** @param {Control} el */
+    function controlKind(el) {
+      if (!el.matches(controls)) return "clickable";
+      const role = el.getAttribute("role");
+      if (role) return role;
+      if (is(el,"input")) return el.type === "text" ? "text input" : el.type;
+      return el.localName === "a" ? "link" : el.localName;
+    }
     /** @param {Control} el @param {string} label */
     function describe(el, label) {
       const input = is(el,"input");
-      const kind = el.getAttribute("role") || (input ? el.type : el.localName === "a" ? "link" : el.localName);
+      const kind = controlKind(el);
       const parts = [`[${reference(el, label)}]`, kind, label];
       if (el.matches("input:is([type=checkbox],[type=radio])")) {
         parts.push(el.indeterminate ? "mixed" : el.checked ? "checked" : "unchecked");
@@ -241,11 +325,16 @@ export async function page(cmd) {
       } else if (el.isContentEditable) {
         parts.push(JSON.stringify(editorText(el)));
       }
+      if (el === revealed) parts.push("(newly visible)");
       parts.push(inputScope(el));
       if (disabled(el)) parts.push("disabled");
       if (readonly(el)) parts.push("readonly");
-      if (is(el,"summary") && el.parentElement instanceof HTMLDetailsElement)
+      if (is(el,"summary") && el.parentElement && is(el.parentElement,"details") &&
+          el.parentElement.querySelector(":scope > summary") === el) {
         parts.push(el.parentElement.open ? "expanded" : "collapsed");
+        if (op === "near" && !el.parentElement.open && !disabled(el))
+          parts.push(el.parentElement === updated ? "(recently changed; click to expand)" : "(click to expand)");
+      }
       if (el.required) parts.push("required");
       for (const attr of ["checked", "selected", "pressed", "expanded", "invalid"]) {
         if (el.hasAttribute("aria-" + attr)) parts.push(attr + "=" + el.getAttribute("aria-" + attr));
@@ -259,7 +348,7 @@ export async function page(cmd) {
     function find(id, root = document) {
       if (!id) return;
       for (const node of root.querySelectorAll("*")) {
-        if (nodes.get(node)?.ref === id && html(node) && node.matches(controls)) return node;
+        if (nodes.get(node)?.ref === id && html(node) && (node.matches(controls) || pointerWidget(node))) return node;
         const child = node.shadowRoot ?? (is(node,"iframe") ? node.contentDocument : null);
         if (child) {
           const found = find(id,child);
@@ -267,17 +356,92 @@ export async function page(cmd) {
         }
       }
     }
-    // Only inspect visible challenge UI and short status headings, not arbitrary
-    // prose, chat history or editor contents. Check again at action dispatch.
-    function restriction() {
+    // showModal() makes the rest of that document inert, but Chrome still
+    // allows .click() there. Collect native dialogs during the existing scan.
+    /** @type {Map<Document, HTMLDialogElement[]>} */
+    const modals = new Map();
+    /** @param {Element} el @returns {Element|null} */
+    function composedParent(el) {
+      const root = rootOf(el);
+      return el.assignedSlot ?? el.parentElement ?? ("host" in root ? root.host : null);
+    }
+    /** @param {Document} doc */
+    function modal(doc) {
+      const stack = modals.get(doc);
+      if (!stack || stack.length === 1) return stack?.[0];
+      // DOM order is not top-layer order. Chrome hit-tests the top dialog
+      // (including its backdrop) even when no field has focus.
+      let hit = doc.elementFromPoint(0,0);
+      while (hit?.shadowRoot) {
+        const child = hit.shadowRoot.elementFromPoint(0,0);
+        if (!child || child === hit) break;
+        hit = child;
+      }
+      for (; hit; hit = composedParent(hit)) {
+        if (is(hit,"dialog") && stack.includes(hit)) return hit;
+      }
+      throw Error("Cannot identify top modal. Inspect the page before acting.");
+    }
+    /** @param {Element} el */
+    function inScope(el) {
+      if (covered) return false;
+      if (!modals.size) return true;
+      for (;;) {
+        const doc = el.ownerDocument;
+        const active = modal(doc);
+        if (active) {
+          /** @type {Element|null} */
+          let ancestor = el;
+          while (ancestor && ancestor !== active) ancestor = composedParent(ancestor);
+          if (!ancestor) return false;
+        }
+        if (doc === document) return true;
+        const frame = doc.defaultView?.frameElement;
+        if (!frame) return false;
+        el = frame;
+      }
+    }
+
+    // Closed roots are not readable targets. Detect a native modal there
+    // without traversing its text or issuing refs to any of its controls.
+    /** @param {HTMLElement} el */
+    const shadow = el => el.shadowRoot ?? globalThis.chrome?.dom?.openOrClosedShadowRoot(el);
+    /** @param {ShadowRoot} root @returns {boolean} */
+    function opaqueModal(root) {
+      if (root.querySelector("dialog:modal")) return true;
+      for (const el of root.querySelectorAll("*")) {
+        const child = html(el) && shadow(el);
+        if (child && opaqueModal(child)) return true;
+      }
+      return false;
+    }
+    let covered = false;
+    // Refresh modal boundaries and return whether verification UI is present.
+    // Check again between events: site handlers can change both synchronously.
+    function scanGuards() {
+      modals.clear();
       const denied = /^(?:403 forbidden|429 too many requests|access denied|too many requests|verify (?:that )?you(?:'re| are) (?:a )?human|访问被拒绝|请求过于频繁|请完成人机验证|请完成安全验证)(?:[.!。！:：\s]|$)/i;
       /** @param {Document|ShadowRoot} root @returns {boolean} */
       function blocked(root) {
         for (const node of root.querySelectorAll("*")) {
           if (!html(node)) continue;
+          const nested = shadow(node);
+          if (nested?.mode === "closed" && opaqueModal(nested)) covered = true;
+          if (op !== "close" && is(node,"select") && !node.multiple && node.size <= 1) {
+            // Markup defaults alone miss a script-prefilled selection later
+            // edited back to the implicit first option. Remember node identity.
+            const initial = state.selections ??= new WeakMap();
+            if (!initial.has(node)) initial.set(node,node.selectedOptions.item(0));
+          }
           if (!node.shadowRoot && !node.matches("iframe,input,[data-sitekey],h1,[role=alert],[role=alertdialog],dialog[open]")) continue;
-          if (!visible(node)) continue;
+          if (is(node,"dialog") && node.matches(":modal")) {
+            const doc = node.ownerDocument;
+            const stack = modals.get(doc) ?? [];
+            stack.push(node);
+            modals.set(doc,stack);
+          }
           if (node.shadowRoot && blocked(node.shadowRoot)) return true;
+          if (!visible(node)) continue;
           if (is(node,"iframe")) {
             if (/captcha|turnstile|人机验证/i.test(node.title) && node.clientHeight > 40) return true;
             if (node.contentDocument && blocked(node.contentDocument)) return true;
@@ -292,12 +456,13 @@ export async function page(cmd) {
     }
     const halt = "STOP: possible access restriction or verification. Leave the page intact; ask the user to check it. Do not retry.";
     const confirm = cmd.phase === "confirm";
-    const blocked = op !== "see" && op !== "rows" && op !== "near" && restriction();
-    if (blocked && !(confirm && op === "fill")) return {error:halt};
+    const blocked = scanGuards();
+    if (covered && !confirm) return {error:"Inaccessible modal; close it manually before continuing."};
+    if (blocked && op !== "see" && op !== "rows" && op !== "near" && !(confirm && op === "fill")) return {error:halt};
     // Preserve the receipt so batch records this step but sends no further input.
     /** @param {string} text */
     function afterInput(text) {
-      const stopped = confirm ? blocked : restriction();
+      const stopped = confirm ? blocked : scanGuards();
       return {text: stopped ? text + "\n" + halt : text};
     }
 
@@ -315,18 +480,35 @@ export async function page(cmd) {
 
     if (op === "close" || op === "eval") return {text:"No visible verification prompt."};
     const waitingControl = op === "wait" && value === "control";
+    /** @type {HTMLDetailsElement|undefined} */
+    let updated;
+    /** @type {HTMLInputElement|undefined} */
+    let revealed;
     let checked = false, controlFound = false, newRow = false;
     let viewportTop = 0;
+    let sliceEnd = offset + limit;
+    let denseResults = false;
     const pager = state.pager?.session === session && state.pager.ref === cmd.checkRef ? state.pager : undefined;
     /** @param {Control} [anchor] @param {HTMLElement} [paragraph] @returns {string} */
     function snapshot(anchor, paragraph) {
       const viewport = op === "scroll" ? document.createRange() : undefined;
       const prose = !!paragraph || !!viewport || (op === "see" && cmd.prose);
+      // Lost replies require an unfiltered inspection, including background
+      // form state. The action guard still applies to every published ref.
+      /** @param {Document} doc */
+      const scope = doc => (!prose && cmd.recoveryPrefix === undefined && modal(doc)) || doc.body;
       const reading = !prose && (op === "see" || op === "rows" || op === "near");
       /** @type {string[]} */
       const lines = [], feedback = [];
       /** @type {Map<number, Control>} */
       const candidates = new Map();
+      // Long lists of actions otherwise repeat in every model turn, even
+      // via read (where controls are deliberately never described).
+      const previewFloor = 850, sample = 10, dense = 4 * sample;
+      const overview = !paragraph && (op === "see" || op === "rows") && !cmd.checkRef &&
+        cmd.recoveryPrefix === undefined && (!prose || (!needle && !offset));
+      /** @type {Map<Element, Map<Element, number>>} */
+      const lists = new Map();
       // Keep the task's controls ahead of site-wide navigation. Defer
       // whole landmarks, not individual fields separated from their labels.
       const main = reading && op === "see" ? document.querySelector("main,[role=main]") : null;
@@ -361,13 +543,23 @@ export async function page(cmd) {
         }
         // Read rendered text nodes, never control labels/values. Focusable
         // containers (including code viewers) are not necessarily inputs.
+        if (overview && el.matches("button,[role=button],input[type=button]") && visible(el)) {
+          const row = region(el);
+          if (row?.parentElement && row.matches(records)) {
+            const siblings = lists.get(row.parentElement) ?? new Map();
+            siblings.set(row, -1);
+            lists.set(row.parentElement, siblings);
+          }
+        }
         if (prose && el.matches("button,[role=button],[role=textbox],[role=searchbox],[role=combobox],[role=spinbutton]")) return;
-        const display = getComputedStyle(el).display;
+        const style = getComputedStyle(el);
+        const display = style.display;
         if (display !== "contents" && !visible(el)) return;
-        if (waitingControl && el.matches(controls)) {
+        if (waitingControl && (el.matches(controls) || pointerWidget(el,style))) {
           // Never call describe/reference while waiting: detecting a control
           // must neither reveal its value nor authorize an unseen write.
-          if (!disabled(el) && visible(el) && matches(name(el))) controlFound = true;
+          if (!disabled(el) && visible(el) && (matches(name(el)) || controlKind(el) === needle))
+            controlFound = true;
         }
         if (!reading && (el.matches("input,textarea,select") || el.isContentEditable)) return;
         const record = op === "rows" && el.matches(records);
@@ -382,13 +574,21 @@ export async function page(cmd) {
           }
         }
         const include = op !== "rows" || inRecord;
+        // Mark the source of a local receipt without interpreting it as
+        // success. Keep the exact visible message separate from the submit.
+        if (anchor && is(el,"output") && !el.childElementCount && !el.isContentEditable &&
+            el.form && el.form === owner(anchor) && !el.matches(controls)) {
+          const message = clean(el.innerText);
+          if (message && matches(message)) feedback.push("Form output: " + message);
+          return;
+        }
         // Surface explicit feedback even when it follows thousands of list rows.
         if (include && !prose && op === "see" && el.matches("output,[role=alert],[role=status]") && !el.querySelector(controls)) {
           const message = clean(el.innerText);
           if (message && matches(message)) feedback.push(message);
           return;
         }
-        const control = include && reading && el.matches(controls);
+        const control = include && reading && (el.matches(controls) || pointerWidget(el,style));
         const block = control || el.localName === "br" || !display.startsWith("inline") && display !== "contents";
         if (control) {
           const label = name(el);
@@ -409,7 +609,7 @@ export async function page(cmd) {
         if (heading) line += "# ";
         const closed = is(el,"details") && !el.open;
         if (is(el,"iframe")) {
-          const body = el.contentDocument?.body;
+          const body = el.contentDocument && scope(el.contentDocument);
           if (body) walk(body, inRecord);
           return;
         }
@@ -429,6 +629,10 @@ export async function page(cmd) {
           else if (html(node)) walk(node, inRecord);
         }
         if (block) flush();
+        if (overview && block && el.parentElement) {
+          const siblings = lists.get(el.parentElement);
+          if (siblings?.has(el)) siblings.set(el, lines.length);
+        }
         // A heading may itself be a permalink. Include its definition as
         // prose, not clickable refs or form values, without following it.
         if (heading && reading && op === "see" && needle && lines.length > before &&
@@ -456,25 +660,30 @@ export async function page(cmd) {
           throw Error("Target region changed.");
         // Read the addressed record or disclosure, never adjacent rows or a
         // whole parent form. Outside a record, only surface form feedback.
-        if (html(box) && (is(box,"details") || box.id || box.hasAttribute("data-key") || box.hasAttribute("data-id"))) {
+        if (html(box) && inScope(box) && (is(box,"details") || box.id || box.hasAttribute("data-key") || box.hasAttribute("data-id"))) {
           walk(box);
         } else {
           walk(anchor);
+          // Timing and proximity alone cannot authorize a write or a
+          // label read. Require the opener to explicitly own this field.
+          if (revealed && anchor.ariaControlsElements?.length === 1 &&
+              anchor.ariaControlsElements[0] === revealed && !revealed.labels?.length &&
+              !revealed.hasAttribute("aria-labelledby")) walk(revealed);
+          else if (revealed) feedback.push("Newly visible text input; see for ref.");
           // A neighboring disclosure may contain a receipt or diagnostics.
           // Expose only its visible summary, never its collapsed contents.
-          const sibling = !box ? (prior.owner ?? anchor).nextElementSibling : null;
-          const summary = sibling?.matches("details:not([open])") && sibling.querySelector(":scope > summary");
-          if (summary && html(summary)) walk(summary);
+          const summary = disclosure(anchor,prior)?.querySelector(":scope > summary");
+          if (summary && html(summary) && inScope(summary)) walk(summary);
           for (const status of prior.owner?.querySelectorAll("output,[role=alert],[role=status]") ?? []) {
-            if (html(status) && region(status) === box && visible(status) &&
+            if (html(status) && inScope(status) && region(status) === box && visible(status) &&
                 !status.querySelector(controls + "," + records) && !status.matches(controls)) {
               const message = clean(status.innerText);
-              if (message && matches(message)) feedback.push(message);
+              if (message && matches(message)) feedback.push(is(status,"output") ? "Form output: " + message : message);
             }
           }
         }
       } else if (document.body) {
-        walk(document.body);
+        walk(scope(document));
         defer = false;
         for (const el of navigation) walk(el);
       }
@@ -497,17 +706,37 @@ export async function page(cmd) {
         if (end && end < text.length) result += "…";
         return result || "(no matching prose)";
       }
+      // A broad match or continuation can be as large as the original
+      // page. Count distinct rendered boundaries, not buttons: filtered-out
+      // siblings end at the same line. Never crop reconciliation reads.
+      const boundaries = new Set();
+      for (const siblings of lists.values()) {
+        if (siblings.size < dense) continue;
+        const ends = new Set(siblings.values());
+        ends.delete(-1);
+        if (ends.size < dense) continue;
+        denseResults = true;
+        let count = 0;
+        // Do not split off a short tail just to save a few lines.
+        for (const end of ends) {
+          if (++count >= sample && ends.size - count >= sample) boundaries.add(end);
+        }
+      }
       // Accumulate only a contiguous prefix of the same control line. A gap,
       // changed description or new draft cannot authorize an unseen suffix.
       let pos = feedback.reduce((sum, s) => sum + s.length + 1, 0);
       for (const [index, line] of lines.entries()) {
-        if (pos >= offset + limit) break;
+        if (pos >= sliceEnd) break;
+        if (pos >= offset + previewFloor && boundaries.has(index)) {
+          sliceEnd = pos;
+          break;
+        }
         const el = candidates.get(index);
         if (el && pos + line.length > offset) {
           const entry = nodes.get(el);
           if (!entry) throw Error("Control disappeared");
           const prefix = entry.partial?.line === line ? entry.partial.end : 0;
-          const end = offset + limit - pos;
+          const end = sliceEnd - pos;
           if (offset <= pos + prefix && end > prefix) {
             if (end >= line.length) {
               entry.published = true;
@@ -547,8 +776,38 @@ export async function page(cmd) {
     if (op === "see" || op === "rows" || op === "near") {
       if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 20000)
         return { error: "Use offset >= 0 and limit 1..20000." };
-      if (op === "near" && restriction()) return {text:halt, checked:false, stopped:true, complete:false};
+      if (op === "near" && blocked) return {text:halt, checked:false, stopped:true, complete:false};
       const anchor = op === "near" ? find(ref) : undefined;
+      // After a click, the opener can be behind its own modal. Only read
+      // prose from the exact newly opened panel. Do not inspect neighboring
+      // forms, publish its refs, or clear a covered opener's write barrier.
+      const entry = anchor && cmd.checkRef === ref && !needle && !offset ? nodes.get(anchor) : undefined;
+      const reveal = entry?.reveal;
+      if (entry) delete entry.reveal;
+      const field = reveal?.node.deref();
+      if (anchor && entry?.recheck && field && reveal && observed(anchor) && inScope(anchor)) {
+        // Wait only for this node, without refreshing or repeating the click.
+        while (Date.now() < reveal.until && adjacentInput(anchor,entry) === field && !visible(field))
+          await sleep(75);
+        if (!samePage()) return {error:"Page changed during reveal. Use see."};
+        if (scanGuards()) return {text:halt,checked:false,stopped:true,complete:false};
+        if (observed(anchor) && adjacentInput(anchor,entry) === field && visible(field) && inScope(field))
+          revealed = field;
+      }
+      updated = entry?.takeChange?.();
+      const panel = entry?.opening && entry.overlay?.deref();
+      if (entry) delete entry.opening;
+      let preview = "";
+      if (anchor && panel && observed(anchor) && connected(panel) && visible(panel) &&
+          inScope(panel) && panel.matches(":modal,:popover-open")) {
+        const message = snapshot(undefined,panel);
+        if (message) preview = (panel.matches(":modal") ? "Modal: " : "Popover: ") + message;
+      }
+      if (anchor && !inScope(anchor)) {
+        if (preview) return {text:preview.length > limit ? preview.slice(0,limit) + "…" : preview,
+          checked:false, stopped:false, complete:false};
+        return {error:"Target behind modal; use see."};
+      }
       if (op === "near" && !anchor) {
         if (pager && pager.ref === ref && !needle && !offset) {
           const text = "Page marker: " + pager.number + " → " + pager.next + ".";
@@ -558,9 +817,10 @@ export async function page(cmd) {
         }
         return {error:"Original control unavailable. Use see."};
       }
-      const all = snapshot(anchor);
-      const end = offset + limit;
+      const all = snapshot(anchor) + (preview ? "\n" + preview : "");
+      const end = sliceEnd;
       let more = end < all.length ? `\n… more: ${op} offset=${end}${needle ? " (same match)" : ""}` : "";
+      if (more && denseResults) more += "; rows(match) searches across this list";
       let complete = offset === 0 && !more;
       if (!more && cmd.recoveryPrefix && op === "see" && !needle && !cmd.prose && offset > 0) {
         if (offset < all.length && crypto.subtle) {
@@ -573,7 +833,7 @@ export async function page(cmd) {
         if (!complete) more = "\n… more: see offset=0 (page changed or prefix unverified)";
       }
       const slice = all.slice(offset,end) + more || (all ? "(end)" : needle ? "(no match)" : "(empty)");
-      const stopped = restriction();
+      const stopped = blocked || (!!cmd.recoveryPrefix && scanGuards());
       // A marker alone cannot authorize anything. Require a complete explicit
       // inspection of a newly rendered row of that same table, once.
       if (pager && op === "rows") {
@@ -589,7 +849,7 @@ export async function page(cmd) {
       const until = performance.now() + (delay || 5000);
       while (true) {
         if (!samePage()) return { error: "Page changed during wait." };
-        if (restriction()) return {error:halt};
+        if (scanGuards()) return {error:halt};
         const remaining = until - performance.now();
         if (remaining <= 0) {
           if (delay) return { text: `Waited ${delay} ms.` };
@@ -612,15 +872,10 @@ export async function page(cmd) {
       let scroller = anchor ?? null;
       while (scroller && !(scroller.scrollHeight > scroller.clientHeight &&
         /auto|scroll/.test(getComputedStyle(scroller).overflowY))) {
-        const parent = scroller.assignedSlot ?? scroller.parentElement;
-        if (parent) scroller = parent;
-        else {
-          const root = rootOf(scroller);
-          scroller = "host" in root ? root.host : null;
-        }
+        scroller = composedParent(scroller);
       }
       scroller ??= (anchor?.ownerDocument ?? document).scrollingElement;
-      if (!scroller) return {error:"No scroll target."};
+      if (!scroller || !inScope(scroller)) return {error:"No accessible scroll target. Use see."};
       if (cmd.phase === "scrollReady") return {text:document.hidden ? "hidden" : "visible"};
       const before = scroller.scrollTop;
       const animate = !anchor && !document.hidden;
@@ -633,7 +888,8 @@ export async function page(cmd) {
           await sleep(120);
           if (!samePage() || document.hidden || scroller !== document.scrollingElement || scroller.scrollTop !== before)
             return {error:"Scroll target changed. Use see."};
-          if (restriction()) return {error:halt};
+          if (scanGuards()) return {error:halt};
+          if (!inScope(scroller)) return {error:"Modal opened. Use see."};
         }
       }
       // One native animation crosses intermediate lazy-load sentinels.
@@ -643,7 +899,7 @@ export async function page(cmd) {
       const visibility = scroller.ownerDocument.hidden ? " Hidden tab; lazy loading may need activate(tab)." : "";
       const receipt = "Scrolled " + moved + "px; verify loaded content." + visibility;
       if (!animate || visibility || !samePage()) return {text:receipt};
-      if (restriction()) return {text:receipt + "\n" + halt};
+      if (scanGuards()) return {text:receipt + "\n" + halt};
       // Include newly crossed rows even if the final viewport overshot them.
       viewportTop = Math.min(0,innerHeight-moved);
       const excerpt = snapshot().slice(0,Math.min(cmd.limit ?? 1000,20000));
@@ -654,7 +910,8 @@ export async function page(cmd) {
     const el = find(ref);
     if (!html(el)) return { error: blocked ? halt : "Unknown ref; use see." };
     const entry = nodes.get(el);
-    const current = () => connected(el) && samePage() && visible(el) &&
+    if (!confirm && !inScope(el)) return {error:"Target behind modal; use see."};
+    const current = () => connected(el) && samePage() && visible(el) && inScope(el) &&
       sameControl(el, entry);
     if (confirm && op === "upload") {
       const receipt = state.upload;
@@ -732,22 +989,30 @@ export async function page(cmd) {
       transfer.items.add(new File([bytes],value));
       el.files = transfer.files;
       el.dispatchEvent(new Event("input",{bubbles:true,composed:true}));
+      if (scanGuards()) return {error:halt};
       if (current()) el.dispatchEvent(new Event("change",{bubbles:true}));
       if (!current() || el.files?.[0]?.name !== value || el.files[0].size !== bytes.length)
         return {error:"File selection not confirmed; check page before retrying."};
       return {text:"File selected; server upload not confirmed."};
     }
+    if (op === "click" && (!cmd.trusted || cmd.phase === "armClick")) {
+      watchDisclosure(el,entry);
+      const field = adjacentInput(el,entry);
+      entry.reveal = field && !visible(field) ? {node:new WeakRef(field),until:Date.now()+1800} : undefined;
+      const panel = entry.overlay?.deref();
+      entry.opening = !!panel && !panel.matches(":modal,:popover-open") && !visible(panel);
+    }
     if (cmd.trusted || op === "hover" || op === "drag") {
       /** @param {HTMLElement} node */
       function point(node) {
-        if (!connected(node) || !observed(node) || disabled(node)) throw Error("Stale target.");
+        if (!connected(node) || !inScope(node) || !observed(node) || disabled(node)) throw Error("Stale target.");
         const r = node.getBoundingClientRect();
         let x = r.left+r.width/2, y = r.top+r.height/2;
         for (;;) {
           const root = rootOf(node);
           const hit = root.elementFromPoint(x,y);
-          if (!hit || (hit !== node && (!node.contains(hit) || hit.closest(controls) !== node)))
-            return undefined;
+          if (!hit || !node.contains(hit)) return undefined;
+          if (hit !== node && hit.closest(controls) !== node && !(html(node) && pointerWidget(node))) return undefined;
           if ("host" in root) {
             if (!html(root.host)) throw Error();
             node = root.host;
@@ -770,7 +1035,10 @@ export async function page(cmd) {
             (value === "" && (!is(el,"input") || !el.value))))
           return {error:"Trusted fill requires a writable text field."};
         const verifying = cmd.phase === "verifyKeyboard";
-        if (!verifying) el.focus();
+        if (!verifying) {
+          el.focus();
+          if (scanGuards()) return {error:halt};
+        }
         if (!current() || !observed(el) || rootOf(el).activeElement !== el || disabled(el) ||
             (op === "press" && !formCurrent(el))) return changed;
         if (op === "fill" && (is(el,"textarea") || is(el,"input"))) {
@@ -794,7 +1062,9 @@ export async function page(cmd) {
         state.click?.controller.abort();
         const controller = new AbortController();
         const receipt = state.click = {session,ref,count:0,controller};
-        el.addEventListener("click", event => { if (event.isTrusted) receipt.count++; }, {
+        el.addEventListener("click", event => {
+          if (event.isTrusted) { receipt.count++; entry.recheck = true; }
+        }, {
           capture:true, signal:AbortSignal.any([controller.signal,AbortSignal.timeout(10_000)])
         });
       }
@@ -822,6 +1092,9 @@ export async function page(cmd) {
       const capture = e => { captureResult.event = e; };
       el.addEventListener("click", capture, true);
       try { el.click(); } finally { el.removeEventListener("click", capture, true); }
+      // A modal-only see may release the tab barrier so its controls
+      // can be used. It must not re-arm the opener hidden underneath.
+      entry.recheck = true;
       const { event } = captureResult;
       if (!event) return { error: "Click not observed; check with see before retrying." };
       // Let queued microtasks update verification UI without waiting through navigation.
@@ -848,12 +1121,14 @@ export async function page(cmd) {
       return { error: "Fill needs a text field, single select or empty editor." };
     if (op === "press" && !formCurrent(el)) return changed;
     el.focus();
+    if (scanGuards()) return {error:halt};
     if (!current() || disabled(el) || rootOf(el).activeElement !== el) return { error: "Focus failed or target changed; use see." };
     if (op === "press") {
       if (!observed(el) || !formCurrent(el)) return changed;
       /** @param {string} type */
       const key = type => el.dispatchEvent(new KeyboardEvent(type, { key: value, bubbles: true, cancelable: true, composed: true }));
       const accepted = key("keydown");
+      if (scanGuards()) return {text:"Keydown dispatched.\n" + halt};
       if (!current() || rootOf(el).activeElement !== el) return { error: "Target changed after keydown; verify with see." };
       key("keyup");
       await Promise.resolve();
@@ -861,6 +1136,41 @@ export async function page(cmd) {
     }
 
     if (readonly(el) || entry.draft !== draft(el)) return { error: "Field changed; use see before filling." };
+    // Only a changed table explicitly controlled by a search input can
+    // contribute evidence. Never grant refs, inspect other tables or
+    // mistake a lone partial match for the requested record.
+    /** @param {Control} field */
+    function filterEvidence(field) {
+      if (!is(field,"input") || field.type !== "search" || field.ariaControlsElements?.length !== 1) return;
+      const table = field.ariaControlsElements[0];
+      if (!is(table,"table") || !visible(table) || !inScope(table) || table.tBodies.length !== 1) return;
+      const body = table.tBodies[0];
+      const count = body.rows.length, first = body.rows[0];
+      const status = table.ariaDescribedByElements?.length === 1 && table.ariaDescribedByElements[0];
+      const label = status && html(status) && status.matches('[role=status]') &&
+        !status.childElementCount && !status.isContentEditable && visible(status) && inScope(status) ? status : null;
+      const before = label?.innerText;
+      return () => {
+        if (field.ariaControlsElements?.length !== 1 || field.ariaControlsElements[0] !== table ||
+            table.tBodies.length !== 1 || table.tBodies[0] !== body || !visible(table) || !inScope(table) ||
+            (count === body.rows.length && first === body.rows[0])) return "";
+        if (!field.value) {
+          if (label && table.ariaDescribedByElements?.[0] === label && label.matches('[role=status]') &&
+              !label.childElementCount && !label.isContentEditable && visible(label) && inScope(label) &&
+              label.innerText !== before && label.innerText.length <= 160)
+            return "\nTable status: " + clean(label.innerText);
+          return "";
+        }
+        const row = body.rows[0];
+        if (body.rows.length !== 1 || !visible(row) || row.isContentEditable || row.cells.length > 16) return "";
+        const cells = Array.from(row.cells);
+        if (cells.some(cell => cell.childElementCount || cell.isContentEditable || !visible(cell))) return "";
+        const parts = cells.map(cell => clean(cell.innerText));
+        const line = parts.join(" | ");
+        return line.length <= 400 && parts.includes(field.value) ? "\n1 table row: " + line : "";
+      };
+    }
+    const evidence = filterEvidence(el);
     if (editor) {
       // Insert plain text through the editor's own input path. Never replace
       // existing text, attachments, or a selection in another editing host.
@@ -896,13 +1206,17 @@ export async function page(cmd) {
       confirmed = () => current() && el.value === value;
     } else return { error: "Unsupported field." };
     for (const type of ["input", "change"]) {
+      // Input listeners can open a dialog synchronously before change.
+      if (type === "change" && scanGuards()) return {error:halt};
       if (!confirmed()) break;
       el.dispatchEvent(new Event(type, { bubbles: true, composed: true }));
     }
     await sleep(0);
     if (!confirmed()) return { error: "Value not confirmed after fill; check with see." };
     entry.draft = draft(el);
-    return afterInput("Field value verified.");
+    const result = afterInput("Field value verified.");
+    if (evidence && !covered && !result.text.includes("\nSTOP:")) result.text += evidence();
+    return result;
   } catch {
     return { error: "Page operation failed; check state with see before retrying." };
   }

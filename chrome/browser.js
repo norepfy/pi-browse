@@ -44,7 +44,20 @@ function safeToClose() {
       if (el instanceof HTMLTextAreaElement && (el.value || el.defaultValue)) return false;
       if (el instanceof HTMLInputElement && !["button","hidden","reset","submit","image"].includes(el.type) &&
           (["checkbox","radio"].includes(el.type) ? el.checked !== el.defaultChecked : el.value || el.defaultValue)) return false;
-      if (el instanceof HTMLSelectElement && Array.from(el.options).some(o => o.selected !== o.defaultSelected)) return false;
+      if (el instanceof HTMLSelectElement) {
+        // A single-line dropdown without a selected attribute defaults to
+        // the first enabled option. :disabled also matches options in a
+        // disabled select, which still has an implicit selection.
+        // Read the first observation from page() in the same isolated
+        // document. A replaced or unobserved dropdown is not safe to close.
+        const doc = /** @type {Document & {[k:symbol]:{selections?:WeakMap<HTMLSelectElement,HTMLOptionElement|null>}}} */ (document);
+        if (!el.multiple && el.size <= 1 &&
+            doc[Symbol.for("pi-browse")]?.selections?.get(el) !== el.selectedOptions.item(0)) return false;
+        const options = Array.from(el.options);
+        const implicit = !el.multiple && el.size <= 1 && !options.some(o => o.defaultSelected)
+          ? options.find(o => !o.disabled && !o.closest("optgroup[disabled]")) : undefined;
+        if (options.some(o => o.selected !== (o.defaultSelected || o === implicit))) return false;
+      }
       if (el instanceof HTMLElement && el.isContentEditable && el.innerHTML) return false;
     }
     return true;
@@ -407,7 +420,7 @@ export function createBrowser(api) {
           const failures = [...(watches.get(id)?.log.values() ?? [])]
             .filter(r => r.seq > since && r.failure).map(r=>r.failure);
           if (failures.length) return view + "\nHTTP " + failures.slice(-3).join(", ") +
-            " since action (cause unknown; net for details).";
+            " since action (cause unknown; net has request metadata only).";
         }
         return view;
       }

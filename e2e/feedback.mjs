@@ -90,6 +90,47 @@ test("silent submissions: distinguish HTTP evidence from business outcome", asyn
       }
     });
   }
+  await t.test("trusted click marks a changed disclosure without reading or opening it", async () => {
+    const url = `http://127.0.0.1:${server.address().port}/disclosure`;
+    const page = await chrome.open(url);
+    await chrome.evaluate(page, `
+      document.body.innerHTML = '<button>Check</button><details><summary>History</summary><p></p></details>';
+      document.querySelector('button').onclick = e => {
+        if (e.isTrusted) queueMicrotask(() => document.querySelector('p').textContent = 'detailCanary');
+      };
+      true`);
+    const session = "disclosure";
+    const tab = (await request({session,op:"tabs",match:url})).split(" ")[0];
+    const call = (op, args) => observe({session,tab,op,...args},request);
+    const ref = (await call("see")).match(/\[(r\d+)\] button Check/)?.[1];
+    assert.ok(ref);
+    const reply = await call("click",{ref,trusted:true});
+    assert.match(reply,/History collapsed .*recently changed/);
+    assert.doesNotMatch(reply,/detailCanary/);
+    assert.equal(await chrome.evaluate(page,"document.querySelector('details').open"),false);
+    const summary = reply.match(/\[(r\d+)\] summary History/)?.[1];
+    assert.ok(summary);
+    assert.match(await call("click",{ref:summary}),/detailCanary/);
+  });
+  await t.test("trusted modal opener cannot dispatch twice after manual dismissal", async () => {
+    const url = `http://127.0.0.1:${server.address().port}/confirm`;
+    const page = await chrome.open(url);
+    await chrome.evaluate(page, `
+      document.body.innerHTML = '<button command="show-modal" commandfor="panel">Send</button><dialog id="panel">Processing</dialog>';
+      window.sent = 0;
+      document.querySelector('button').onclick = () => window.sent++;
+      true`);
+    const session = "confirm";
+    const tab = (await request({session,op:"tabs",match:url})).split(" ")[0];
+    const call = (op, args) => observe({session,tab,op,...args},request);
+    const ref = (await call("see")).match(/\[(r\d+)\] button Send/)?.[1];
+    assert.ok(ref);
+    assert.match(await call("click",{ref,trusted:true}), /Trusted click observed/);
+    assert.match(await call("see"), /Processing/);
+    await chrome.evaluate(page, "document.querySelector('dialog').close();true");
+    await assert.rejects(call("click",{ref,trusted:true}), /Already dispatched/);
+    assert.equal(await chrome.evaluate(page,"window.sent"),1);
+  });
   await t.test("read stays bound without arming writes or replacing the diff baseline", async () => {
     const value = `http://127.0.0.1:${server.address().port}/reader`;
     const page = await chrome.open(value);
@@ -109,6 +150,14 @@ test("silent submissions: distinguish HTTP evidence from business outcome", asyn
     await run({op:"see", tab});
     assert.equal(await run({...read, match:"absent"}), "(no matching prose)");
     assert.equal(await run({op:"diff", tab}), "No change in this slice.");
+    await chrome.evaluate(page, `
+      document.body.innerHTML = Array.from({length:80},(_,i) =>
+        '<article>Invoice ' + (i+1) + ' awaiting confirmation <button>Approve</button></article>').join('');
+      true`);
+    const preview = await run(read);
+    assert.match(preview, /Invoice 1 .*\n[\s\S]*Partial; use see/);
+    assert.doesNotMatch(preview, /Invoice 80|Approve|\[r\d+\]/);
+    assert.match(await run({...read,match:"Invoice 80"}),/Invoice 80 awaiting confirmation/);
     await chrome.evaluate(page, `history.pushState({}, '', '/replacement')`);
     await assert.rejects(run(read), /changed|unavailable/);
   });

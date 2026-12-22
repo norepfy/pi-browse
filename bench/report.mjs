@@ -8,12 +8,17 @@ const rows = process.argv.slice(2).flatMap(path =>
 assert.ok(rows.length, "Supply paired JSONL files");
 const phases = ["idle", "resume", "first", "continuous"];
 const race = rows.some(r=>r.arm === "chrome");
-const arms = race ? ["previous","browse","lite","chrome"] : rows.some(r=>r.arm === "browse") ? ["browse","lite"] : ["lean", "guided", "lite"];
+const pair = !race && rows.some(r=>r.arm === "previous");
+const arms = race ? ["previous","browse","lite","chrome"] : pair ? ["previous","browse"] :
+  rows.some(r=>r.arm === "browse") ? ["browse","lite"] : ["lean", "guided", "lite"];
 const first = rows[0];
 const seeds = [...new Set(rows.map(r => r.iteration))].sort((a, b) => a - b);
 assert.equal(rows.length, seeds.length * phases.length * arms.length, "Incomplete or duplicate trials");
 for (const r of rows) {
-  assert.equal(r.baseline, rows.find(other=>other.arm === (r.arm === "chrome"?"chrome":"lite"))?.baseline,
+  // Older --arm pair runs recorded the unused Lite package as a placeholder.
+  const reference = pair ? "previous" : r.arm === "chrome" ? "chrome" : "lite";
+  assert.ok(r.baseline, "Missing baseline package");
+  assert.equal(r.baseline, rows.find(other=>other.arm === reference)?.baseline,
     "Mixed or missing baseline package");
   for (const k of ["model", "thinking", "piVersion", "chrome", "codemode"]) {
     assert.equal(r[k], first[k], "Mixed " + k);
@@ -50,7 +55,7 @@ const stats = summarize(rows).sort((a, b) =>
 console.log(`# pi-browse 对照与指令消融
 
 ${first.model}（${first.thinking}），Pi ${first.piVersion}，codemode=${first.codemode}，
-${first.chrome}，${[...new Set(rows.map(r=>r.baseline))].join("、")}。[任务、取舍标准与计量口径](README.md)
+${first.chrome}，${pair ? "previous vs browse" : [...new Set(rows.map(r=>r.baseline))].join("、")}。[任务、取舍标准与计量口径](README.md)
 
 成功数不计闲置；总消耗计入闲置、缓存、失败尝试和历史。样本有限，只比较这些任务。
 
@@ -65,6 +70,20 @@ ${table(["阶段", "条件", "成功", "tokens/成功", "往返/成功", ...seed
       return (r.success ? "" : "× ") + (r.complete ? r.tokens : "—") + " / " + (r.rounds || "—");
     })]))}`);
 
+
+if (pair) {
+  const costs = [];
+  for (const seed of [...seeds, null]) {
+    const group = rows.filter(r=>seed === null || r.iteration === seed);
+    // Include idle costs and all failures; only browser tasks count as successes.
+    const combined = group.map(r=>({...r, phase:"all", success:r.phase !== "idle" && r.success}));
+    for (const s of summarize(combined)) {
+      costs.push([seed ?? "合计", s.arm, s.passed, s.incomplete, s.tokensPerSuccess,
+        s.incomplete ? null : s.roundsPerSuccess]);
+    }
+  }
+  console.log("\n" + table(["种子","条件","成功","不完整","tokens/成功","往返/成功"],costs));
+}
 
 if (race) {
   const costs = [];

@@ -1,5 +1,7 @@
 # pi-browse 对照评测
 
+[扩大验收：真实网页与连续派工回归](ACCEPTANCE.md) · [原生浮层局部验收](OVERLAY.md)
+
 [日常 Chrome：四项配对与三方截图、输入和排障探针](LIVE.md)
 
 [查看按真实模型请求计量的逐轮结果](RESULTS.md)。另见[有界面 Chrome 三方动态控件与截图实测](VISIBILITY.md)（无模型）。
@@ -40,7 +42,13 @@ cd bench
 node --test metrics.test.mjs fixture.check.mjs
 node run.mjs smoke
 
-# 以下才向真实模型发送请求。示例使用环境变量 OPENAI_API_KEY。
+# 旧版与工作树的全套配对（第二条会调用真实模型）
+node run.mjs smoke --arm pair --previous /absolute/path/to/old/pi-browse
+node run.mjs run --arm pair --previous /absolute/path/to/old/pi-browse \
+  --model opencode/deepseek-v4.1-flash --thinking low --repeat 2 --timeout 100 --out /tmp/browse-pair.jsonl
+node report.mjs /tmp/browse-pair.jsonl
+
+# 以下也向真实模型发送请求。示例使用环境变量 OPENAI_API_KEY。
 node run.mjs run --arm ablate --model openai/gpt-5.4 --thinking low --repeat 3 --out /tmp/browse-results.jsonl
 node report.mjs /tmp/browse-results.jsonl > /tmp/browse-results.md
 ```
@@ -53,7 +61,7 @@ node report.mjs /tmp/browse-results.jsonl > /tmp/browse-results.md
   `--thinking low --repeat 1 --timeout 300`（每条提示秒数，不是费用上限）。
   用 `--suite idle|resume|work` 缩小范围。两个命令均支持 `--arm lite|browse`
   单测一侧、`--codemode only|on`（默认 only）。先 smoke，再跑真实对照。
-  `report.mjs` 接受一个或多个三组对照 JSONL，检查用量、模型配置与配对完整性后只输出统计。
+  `report.mjs` 接受同一种完整对照的一个或多个 JSONL（含 previous/browse 双版本），检查用量、模型配置与配对完整性后只输出统计。
 - 支持显式传入 **专用于测试** 的 `--auth /path/to/auth.json` 和
   `--models /path/to/models.json`，逐场复制到临时 agent dir，不回写；须保证整个评测
   期间凭据有效。也可用以 `_API_KEY`、`_AUTH_TOKEN`、`_ACCESS_TOKEN`、`_BASE_URL`
@@ -102,7 +110,12 @@ CDP 只负责加载扩展、建场与判分，模型操作期间不附着页面�
   仅把临时副本的 Chrome 端默认桥端口常量改为与临时 Pi 配置一致的随机端口，
   防止首次启动轮询日常的 17318；不改工具、提示或浏览器动作。
 - 每个阶段写一行 JSONL，含版本、配置、实际模型、提示、`checks`、`writes`、最终答复、
-  工具及逐次 `calls`。保留输出和当时的工作树版本。相同条件不能保证模型生成确定。
+  工具及逐次 `calls`。`browse` 按调用 ID 关联开始和结束，记录外层操作名和粗略状态。
+  仅成功的外层 `see`、`rows`、`read` 另记 `mode` 和 `chars`（所有返回文本块的 UTF-16 码元数之和）。
+  `mode` 按是否有非空白匹配词区分首页（`first` / `match`）和正偏移续页（`continuation` / `filtered-continuation`）。
+  不保存参数（含网址、匹配词、引用和偏移量）、网页内容或报错原文。内部 near 回读和 batch 子步骤不单列。
+  `ok` 仅表示工具调用没报错，业务成功仍看 `checks`。保留输出和当时的工作树版本。
+  相同条件不能保证模型生成确定。
 - `metrics.mjs` 只对 `message_end` 的最终 usage 计费，不重复加流式更新及 turn/agent 副本。
   **tokens** = 每轮 `input + cacheRead + cacheWrite + output` 累加，另计上报的嵌套模型 usage。
   不再加已含在 output 的 reasoning。实际请求中的系统提示、工具定义、历史、回传内容与图片

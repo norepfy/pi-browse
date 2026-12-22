@@ -284,6 +284,27 @@ test("real signed-in Chrome: preserve drafts, inspect one failed POST, fail clos
   await call("see",owned);
   assert.match(await call("click",owned,accept),/Trusted click observed/);
   assert.doesNotMatch(await call("see",owned),/Accept/);
+  await t.test("a closed shadow modal blocks an old background ref without exposing its contents", async () => {
+    await chrome.evaluate(target,`document.body.innerHTML='<button id="send">Send</button><div id="host"></div>';
+      window.activations=0;send.onclick=()=>window.activations++;true`);
+    const send = ref(await call("see",owned),"Send");
+    await chrome.evaluate(target,`window.panel=document.createElement("dialog");
+      host.attachShadow({mode:"closed"}).append(panel);
+      panel.innerHTML='<button>Private confirmation</button>';
+      panel.showModal();true`);
+    const click = await call("click",owned,{ref:send}).catch(error => error);
+    const blocked = await call("see",owned).catch(error => {
+      assert.match(error.message,/modal|closed shadow/i);
+      return error.message;
+    });
+    await chrome.evaluate(target,"panel.close();true");
+    const restored = await call("see",owned);
+    assert.doesNotMatch([click,blocked,restored].join("\n"),/Private confirmation/);
+    ref(restored,"Send");
+    assert.equal(await chrome.evaluate(target,"window.activations"),0);
+    assert.ok(click instanceof Error, "Background click must be rejected");
+    assert.match(click.message,/modal|closed shadow|stale|hidden/i);
+  });
   // Activate an unrelated cover. Trigger changes *only* on simulated visibility.
   const cover = await chrome.open("about:blank");
   await until(()=>chrome.evaluate(target,"document.hidden"),"background tab");
@@ -320,7 +341,40 @@ test("real signed-in Chrome: preserve drafts, inspect one failed POST, fail clos
     await call("see",owned);
     await assert.rejects(call("close",owned),/draft/);
   }
-  await chrome.evaluate(target,"document.body.replaceChildren()");
+  // Returning to the implicit first option still edits the JS-initialized draft.
+  await chrome.evaluate(target,`document.body.innerHTML='<form><select id="priority"><option>low<option>high</select></form>';
+    priority.value="high"`);
+  const priorities = await call("see",owned);
+  await call("fill",owned,{ref:ref(priorities,'"high"'),value:"low"});
+  assert.equal(await chrome.evaluate(target,"priority.value"),"low");
+  await assert.rejects(call("close",owned),/draft/);
+  assert.equal(await chrome.evaluate(target,"priority.value"),"low");
+  // Even an identical-looking replacement has no observed initial selection.
+  await chrome.evaluate(target,`priority.replaceWith(priority.cloneNode(true)); true`);
+  await assert.rejects(call("close",owned),/draft/);
+  // A dropdown with no selected attribute has an implicit first enabled
+  // option. Clearing that selection is an edit, as is selecting a list item.
+  for (const [attrs, options, index] of [
+    ["","<option>10<option>25",1],
+    ["","<option>10<option>25",-1],
+    ["disabled","<option>10<option>25",-1],
+    ["","<option value=a>10<option value=a>25",1],
+    ["","<option>10<option selected>25",0],
+    ["multiple","<option>10<option>25",0],
+    ["size=2","<option>10<option>25",0],
+    ["","<option disabled>10<option>25",0],
+  ]) {
+    await chrome.evaluate(target,`document.body.innerHTML='<select ${attrs}>${options}</select>';
+      document.querySelector('select').selectedIndex=${index}`);
+    await call("see",owned);
+    await assert.rejects(call("close",owned),/draft/,attrs + options + index);
+    assert.equal(await chrome.evaluate(target,"document.querySelector('select').selectedIndex"),index);
+  }
+  await chrome.evaluate(target,`document.body.innerHTML =
+    '<select><option>10<option>25</select><select size=1><optgroup disabled><option>A</optgroup><option>B</select>' +
+    '<select multiple><option>C</select><select size=2><option>D</select>' +
+    '<select disabled><option>10<option>25</select><fieldset disabled><select><option>E</select></fieldset>';
+    true`);
   await call("see",owned);
   assert.equal(await call("close",owned),"Closed.");
   assert.ok(!(await chrome.pages()).some(p=>p.targetId===target));

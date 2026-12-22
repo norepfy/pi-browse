@@ -465,7 +465,7 @@ test("near preserves the diff baseline, reports new HTTP failures without URLs, 
   assert.match(await command("near","r5"),/paused/);
   await assert.rejects(command("click"),/Previous action/);
   const after=await command("near");
-  assert.match(after,/HTTP 409.*cause unknown/);
+  assert.match(after,/HTTP 409.*cause unknown.*net.*metadata only/);
   assert.doesNotMatch(after,/500|private|secret/);
   view="now\nunchanged";
   const diff=await command("diff");

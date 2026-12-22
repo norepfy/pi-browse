@@ -243,8 +243,8 @@ export default function browse(pi: ExtensionAPI) {
       if (online !== connected) {
         connected = online;
         ctx.ui.setStatus("pi-browse", online
-          ? ctx.ui.theme.fg("accent", "🟢 Chrome")
-          : ctx.ui.theme.fg("dim", "🌑 Chrome"));
+          ? ctx.ui.theme.fg("accent", "🔌 Chrome")
+          : ctx.ui.theme.fg("dim", "💤 Chrome"));
       }
       timer = setTimeout(refresh, 3000).unref();
     }

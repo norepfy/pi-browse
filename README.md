@@ -59,6 +59,6 @@ pi remove git:github.com/norepfy/pi-browse
 
 卸载会保留 `uploads/` 里的文件。
 
----
+## 自定义 Chrome 数据目录
 
-[自定义 Chrome 数据目录](native/) · [测试与评测](bench/) · [评测结果](bench/RESULTS.md)
+如需使用非默认 Chrome 数据目录，请在安装和运行 Pi 时设置相同的 `PI_BROWSE_USER_DATA_DIR`，指向 Chrome 的 `--user-data-dir`，不是其中的 `Default`。如需更改默认的 `~/.local/share/pi-browse`，另设 `PI_BROWSE_DIR` 为绝对路径，必须同时指定 `PI_BROWSE_USER_DATA_DIR`。

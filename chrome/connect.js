@@ -1,3 +1,5 @@
+import { platformCredits } from "./platform.js";
+
 const host = "dev.pi_browse";
 const alarm = "pi-browse-reconnect";
 
@@ -66,7 +68,9 @@ export function connect(handle) {
           port.postMessage({ id, value: "Reload requested" });
           return;
         }
-        const value = await handle(payload);
+        const value = payload?.op === "platformCredits" && payload.session === "pi-codex-plan"
+          ? await platformCredits(chrome, payload.org, deadline)
+          : await handle(payload);
         if (port !== current) return;
         if (value === undefined) throw Error("Chrome handler must return a JSON value");
         const reply = { id, value };

@@ -16,7 +16,7 @@ test("wait delay requires tab and integer milliseconds without match", () => {
 
 test("Pi advertises the worker contract; invalid writes fail before dispatch", () => {
   const tools = [];
-  register({ registerCommand() {}, registerTool: tool => tools.push(tool) });
+  register({ on() {}, registerCommand() {}, registerTool: tool => tools.push(tool) });
   const schema = tools.find(tool => tool.name === "browse").parameters;
   assert.deepEqual(schema.properties.op.enum, [...Object.keys(operations), "batch", "read", "progress"]);
   const valid = { session: "s", tab: "t", ref: "r1", value: "control", match: "m" };
@@ -74,7 +74,7 @@ test("batch validates before dispatch, stops at first unknown result and never r
 
 test("read requires one target and never resolves URLs passed as handles", async () => {
   let tool;
-  register({ registerCommand() {}, registerTool: t => tool = t });
+  register({ on() {}, registerCommand() {}, registerTool: t => tool = t });
   const ctx = {sessionManager:{getSessionId:()=>"reader"}};
   const tab = "1-abcdef", value = "https://example.test/";
   for (const args of [{}, {tab,value}, {tab:value}, {tab,offset:1}, {tab,ref:"r1"}, {tab,active:true}]) {
@@ -264,7 +264,7 @@ test("a full progress journal rejects a new batch before sending instead of losi
 
 test("interrupted batches cannot exhaust another Pi session's progress slots", async () => {
   let tool;
-  register({ registerCommand() {}, registerTool: t => tool = t });
+  register({ on() {}, registerCommand() {}, registerTool: t => tool = t });
   const cancelled = AbortSignal.abort(Error("cancelled-by-test"));
   const run = (session, tab) => tool.execute("id", {
     op:"batch", tab, steps:[{op:"fill",ref:"r1",value:"private"}],

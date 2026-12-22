@@ -220,13 +220,52 @@ export async function observe(cmd: Command, send: (command:Command)=>Promise<unk
   return result + "\nView unavailable. Check tabs/see; do not repeat.";
 }
 
+async function chromeVersion(signal: AbortSignal | undefined, prepare: boolean) {
+  const version = await request({ op: "status", session: "installer" }, signal, prepare);
+  if (typeof version !== "string" || !version.trim()) throw Error("Invalid Pi Browse version");
+  return version;
+}
+
 export default function browse(pi: ExtensionAPI) {
+  let stop: (() => void) | undefined;
+  pi.on("session_start", (_event, ctx) => {
+    stop?.();
+    if (ctx.mode !== "tui") return;
+    const controller = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
+    let connected: boolean | undefined;
+
+    async function refresh() {
+      // Only an explicit setup or tool call may prepare a missing installation.
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(2000)]);
+      const online = await chromeVersion(signal, false).then(() => true, () => false);
+      if (controller.signal.aborted) return;
+      if (online !== connected) {
+        connected = online;
+        ctx.ui.setStatus("pi-browse", online
+          ? ctx.ui.theme.fg("accent", "🌐 Chrome")
+          : ctx.ui.theme.fg("dim", "🔌 Chrome 未连接"));
+      }
+      timer = setTimeout(refresh, 3000).unref();
+    }
+
+    stop = () => {
+      controller.abort();
+      clearTimeout(timer);
+      ctx.ui.setStatus("pi-browse", undefined);
+    };
+    void refresh();
+  });
+  pi.on("session_shutdown", () => {
+    stop?.();
+    stop = undefined;
+  });
+
   pi.registerCommand("pi-browse-setup", {
     description: "配置 pi-browse 或检查 Chrome 连接",
     async handler(_args, ctx) {
       try {
-        const version = await request({ op: "status", session: "installer" }, ctx.signal);
-        if (typeof version !== "string" || !version.trim()) throw Error("Invalid Pi Browse version");
+        const version = await chromeVersion(ctx.signal, true);
         ctx.ui.notify(`Chrome 已连接（Pi Browse ${version}）`, "info");
       } catch (error) {
         ctx.ui.notify(error instanceof Error ? error.message : String(error),

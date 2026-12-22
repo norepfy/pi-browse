@@ -95,7 +95,7 @@ test("silent submissions: distinguish HTTP evidence from business outcome", asyn
     const page = await chrome.open(value);
     await chrome.evaluate(page, `document.body.insertAdjacentHTML('afterbegin','<h1>First evidence</h1>')`);
     let tool;
-    register({ registerCommand() {}, registerTool: t => tool = t });
+    register({ on() {}, registerCommand() {}, registerTool: t => tool = t });
     const run = async (args, session = "reader") => (await tool.execute("id", args,
       undefined, undefined, {sessionManager:{getSessionId:()=>session}})).content[0].text;
     const tab = (await run({op:"tabs", match:value})).split(" ")[0];

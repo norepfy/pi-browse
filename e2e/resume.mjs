@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import test from "node:test";
 import { promisify } from "node:util";
@@ -15,7 +15,7 @@ async function client(mode) {
   const list = { session, op: "tabs", match: "Team draft" };
   if (mode === "setup" || mode === "check") {
     const commands = new Map();
-    register({ registerTool() {}, registerCommand: (name, command) => commands.set(name, command) });
+    register({ on() {}, registerTool() {}, registerCommand: (name, command) => commands.set(name, command) });
     const notices = [];
     await commands.get("pi-browse-setup").handler("", { ui: {
       notify: (message, level) => notices.push({ message, level }),
@@ -64,6 +64,7 @@ else test("fresh projects resume the right signed-in draft and reuse registratio
   const home = mkdtempSync("/tmp/browse-resume-");
   const env = isolated(home);
   process.env.PI_BROWSE_DIR = env.PI_BROWSE_DIR;
+  process.env.PI_BROWSE_USER_DATA_DIR = env.PI_BROWSE_USER_DATA_DIR;
   const server = createServer((req, res) => {
     res.setHeader("Content-Type", "text/html");
     if (req.url === "/login") {
@@ -91,10 +92,23 @@ else test("fresh projects resume the right signed-in draft and reuse registratio
       { cwd, env, timeout: 30000 });
     return stdout.trim();
   }
+  const hooks = {};
+  const statuses = new Map();
+  register({ on: (event, fn) => hooks[event] = fn, registerCommand() {}, registerTool() {} });
+  const ctx = { mode: "tui", ui: {
+    theme: { fg: (_, text) => text },
+    setStatus: (key, text) => statuses.set(key, text),
+  } };
+  const footer = () => statuses.get("pi-browse");
+  await hooks.session_start({}, ctx);
+  await until(() => footer()?.includes("未连接"), "initial offline footer");
+  const offline = footer();
+  assert.equal(existsSync(env.PI_BROWSE_DIR), false, "footer must not run setup");
   const extension = await run("alpha", "setup");
   assert.equal(extension, env.PI_BROWSE_DIR + "/chrome");
   chrome = await launch(env, extension);
-  await until(() => request({ op: "status", session: "installer" }, undefined, false).catch(() => false), "Chrome startup");
+  await until(() => footer()?.includes("🌐 Chrome"), "connected footer");
+  const online = footer();
   await run("alpha", "check");
   await chrome.open(base + "/login");
   async function seed(value) {
@@ -114,7 +128,11 @@ else test("fresh projects resume the right signed-in draft and reuse registratio
 
   // CDP's unpacked load is process-local. Reuse the profile and cookie, not the DOM.
   await chrome.close();
+  await until(() => footer() === offline, "disconnected footer");
   chrome = await launch(env, extension);
+  await until(() => footer() === online, "reconnected footer");
+  await hooks.session_shutdown({}, ctx);
+  assert.equal(footer(), undefined);
   const fresh = await seed("proposal 42");
   await run("alpha", "restart");
   assert.deepEqual(await state(fresh), ["proposal 42", "Oslo", []]);

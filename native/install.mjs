@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isAbsolute, join } from "node:path";
@@ -39,10 +39,22 @@ const manifest = join(hosts, name + ".json");
 const extension = join(dir, "chrome");
 const runtime = join(dir, "native");
 const marker = join(dir, "installed.json");
-const metadata = existsSync(marker) ? JSON.parse(readFileSync(marker,"utf8")) : {};
-const mode = process.argv[2] ?? "--install";
-if (!["--install","--prepare","--status","--reload","--uninstall"].includes(mode)) throw Error("Unknown install mode.");
 
+const mode = process.argv[2] ?? "--install";
+if (!["--sync","--install","--prepare","--status","--reload","--uninstall"].includes(mode)) throw Error("Unknown install mode.");
+
+// One Chrome installation can be shared by multiple Pi processes.
+if (mode === "--sync") {
+  const lock = join(dir, "sync.lock");
+  try { mkdirSync(lock); }
+  catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "EEXIST") process.exit(75);
+    throw error;
+  }
+  process.on("SIGTERM", () => process.exit(1));
+  process.on("exit", () => rmdirSync(lock));
+}
+const metadata = existsSync(marker) ? JSON.parse(readFileSync(marker,"utf8")) : {};
 const source = join(import.meta.dirname,"../chrome");
 const files = readdirSync(source).filter(f=>/^[\w-]+\.js$/.test(f) || f==="manifest.json").sort();
 const hash = createHash("sha256").update(extension);
@@ -55,13 +67,46 @@ const registered = existsSync(manifest) && JSON.parse(readFileSync(manifest,"utf
 const contents = file => file === "manifest.json" ? JSON.stringify(info,null,2) :
   readFileSync(join(source,file),"utf8");
 
-if (mode === "--status" || mode === "--reload") {
+const nativeFiles = ["host.mjs","paths.mjs","identity.mjs","frames.mjs"];
+function deploy() {
+  for (const folder of [hosts,extension,runtime,join(dir,"uploads")]) mkdirSync(folder,{recursive:true,mode:0o700});
+  for (const f of nativeFiles) install(join(runtime,f),readFileSync(join(import.meta.dirname,f),"utf8"),0o600);
+  for (const f of files) install(join(extension,f),contents(f),0o600);
+  /** @param {string} value */
+  const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+  install(launcher, `#!/bin/sh
+export PI_BROWSE_DIR=${quote(dir)}
+exec ${quote(process.execPath)} ${quote(join(runtime, "host.mjs"))} "$@"
+`, 0o700);
+  install(manifest,JSON.stringify({name,description:"Pi Browse local bridge",path:launcher,type:"stdio",
+    allowed_origins:[origin]},null,2)+"\n",0o600);
+  install(marker,JSON.stringify({version:info.version_name,manifest,files,source}),0o600);
+}
+
+if (mode === "--status" || mode === "--reload" || mode === "--sync") {
   console.log("Expected:",label,"\nNative host:",registered ? manifest : "not registered");
   const {request} = await import("./client.mjs");
   const signal = AbortSignal.timeout(15_000);
   const status = () => request({op:"status",session:"installer"}, signal, false);
   let live = await status();
-  if (mode === "--reload") {
+  if (mode === "--sync") {
+    if (!registered || metadata.manifest !== manifest || typeof live !== "string" || !metadata.version)
+      throw Error("No matching managed installation.");
+    const release = metadata.version.split("-")[0];
+    // Hashes identify builds, not their order. Only the deploying copy may
+    // replace a different build of the same release.
+    if ([release,live.split("-")[0]].some(v => v.localeCompare(info.version,"en",{numeric:true}) > 0) ||
+        (release === info.version && metadata.version !== info.version_name && metadata.source && metadata.source !== source))
+      process.exit(0);
+    if (metadata.version !== info.version_name) {
+      const current = JSON.parse(readFileSync(join(extension,"manifest.json"),"utf8"));
+      for (const field of ["key","permissions","host_permissions","optional_permissions","optional_host_permissions"])
+        if (JSON.stringify(current[field]) !== JSON.stringify(info[field])) throw Error("Review changed extension permissions before installing.");
+      deploy();
+      metadata.version = info.version_name;
+    }
+  }
+  if (mode !== "--status") {
     if (!registered || metadata.manifest !== manifest || metadata.version !== info.version_name ||
         !files.every(f => existsSync(join(extension,f)) && readFileSync(join(extension,f),"utf8") === contents(f)))
       throw Error("Deployment missing or changed. Run the installer before --reload.");
@@ -70,6 +115,7 @@ if (mode === "--status" || mode === "--reload") {
       try {
         await request({op:"reload",session:"installer",from:live}, signal, false);
       } catch (error) {
+        if (mode === "--sync" && error instanceof Error && error.message === "Browser busy; reload refused.") process.exit(75);
         if (!(error instanceof Error) || !/disconnected|ECONNRESET|EPIPE/.test(error.message)) throw error;
       }
       while (live !== info.version_name && !signal.aborted) {
@@ -90,7 +136,7 @@ if (mode === "--status" || mode === "--reload") {
   console.log("Connected; loaded version and deployment match.");
   process.exit(0);
 }
-const nativeFiles = ["host.mjs","paths.mjs","identity.mjs","frames.mjs"];
+
 if (mode === "--uninstall") {
   if (!metadata.version || metadata.manifest !== manifest) throw Error("No matching managed installation.");
   if (registered) rmSync(manifest);
@@ -100,23 +146,14 @@ if (mode === "--uninstall") {
 }
 if (metadata.manifest && metadata.manifest !== manifest)
   throw Error("Different Chrome data directory already registered: " + metadata.manifest + ". Uninstall from that profile first.");
-const installed = registered && existsSync(launcher) && metadata.version === info.version_name &&
-  files.every(f=>existsSync(join(extension,f))) && nativeFiles.every(f=>existsSync(join(runtime,f)));
+// Offline tool calls may prepare a missing host, not replace a managed build.
+// The connected session checks versions and permissions before upgrading.
+const installed = registered && existsSync(launcher) && metadata.version &&
+  metadata.files?.every(/** @param {string} f */ f=>existsSync(join(extension,f))) && nativeFiles.every(f=>existsSync(join(runtime,f)));
 if (!installed || mode === "--install") {
-  for (const folder of [hosts,extension,runtime,join(dir,"uploads")]) mkdirSync(folder,{recursive:true,mode:0o700});
-  for (const f of nativeFiles) install(join(runtime,f),readFileSync(join(import.meta.dirname,f),"utf8"),0o600);
-  for (const f of files) install(join(extension,f),contents(f),0o600);
-  /** @param {string} value */
-  const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
-  install(launcher, `#!/bin/sh
-export PI_BROWSE_DIR=${quote(dir)}
-exec ${quote(process.execPath)} ${quote(join(runtime, "host.mjs"))} "$@"
-`, 0o700);
-  install(manifest,JSON.stringify({name,description:"Pi Browse local bridge",path:launcher,type:"stdio",
-    allowed_origins:[origin]},null,2)+"\n",0o600);
-  install(marker,JSON.stringify({version:info.version_name,manifest,files}),0o600);
+  deploy();
 }
-console.log(`${label}
+console.log(`${installed && mode === "--prepare" ? "Pi Browse " + metadata.version + " — " + extension : label}
 Native Messaging ready: ${manifest}
 Open chrome://extensions and keep Developer mode on.
 Click Load unpacked and select the folder below, or enable Pi Browse if already installed:

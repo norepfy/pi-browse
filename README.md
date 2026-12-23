@@ -40,15 +40,9 @@ pi install git:github.com/norepfy/pi-browse
 
 用 `pi list` 找到 pi-browse 的安装目录。下面的 `node` 命令都在这个目录里执行。
 
-**更新**：先结束浏览器任务，再依次运行：
+**更新**：运行 `pi update git:github.com/norepfy/pi-browse`，然后在 Pi 中执行 `/reload` 或重启 Pi。交互会话首次连接 Chrome 时会自动同步已安装的扩展；版本一致不重载，浏览器正忙则稍后重试。旧项目不会自动降级新版。
 
-```sh
-pi update git:github.com/norepfy/pi-browse
-node native/install.mjs
-node native/install.mjs --reload
-```
-
-回到 Pi 执行 `/reload`。如果连不上，用 `node native/install.mjs --status` 检查连接和版本。
+若提示更新未确认，用 `node native/install.mjs --status` 检查版本。确认权限和浏览器任务状态后，可手动执行 `node native/install.mjs` 和 `node native/install.mjs --reload`。
 
 **卸载**：先在 `chrome://extensions` 移除 Pi Browse，再运行：
 

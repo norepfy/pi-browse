@@ -5,7 +5,7 @@ import { join, basename } from "node:path";
 import { homedir } from "node:os";
 import { createHash, type Hash } from "node:crypto";
 import { operations, validate, type Command } from "../chrome/protocol.js";
-import { MissingReply, request, SetupRequired } from "../native/client.mjs";
+import { MissingReply, request, SetupRequired, syncExtension } from "../native/client.mjs";
 
 const fields = {
   ref: Type.Optional(Type.String()),
@@ -236,6 +236,7 @@ export default function browse(pi: ExtensionAPI) {
     const controller = new AbortController();
     let timer: NodeJS.Timeout | undefined;
     let connected: boolean | undefined;
+    let synced = false;
 
     async function refresh() {
       // Only an explicit setup or tool call may prepare a missing installation.
@@ -247,6 +248,12 @@ export default function browse(pi: ExtensionAPI) {
         ctx.ui.setStatus("pi-browse", online
           ? "💡 Chrome"
           : ctx.ui.theme.fg("dim", "🔌 Chrome"));
+      }
+      if (online && !synced) {
+        const result = await syncExtension();
+        if (controller.signal.aborted) return;
+        synced = result !== "busy";
+        if (result === "failed") ctx.ui.notify("Pi Browse 自动更新未确认。请在安装目录运行 node native/install.mjs --status 检查版本。", "warning");
       }
       timer = setTimeout(refresh, 3000).unref();
     }

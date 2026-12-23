@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Pi Browse",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Let local Pi sessions use your existing Chrome tabs.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAiXoAZLpM43RoYm4gPRy+7Pf95MtKI0BUr40u32hDRpebmQj91camrylsD0K6DDvxpjKcrPeOusvxPN+yDlZfWvEeo0vXU9+C+XGL5Pk2EsPaPtxKgZBo1b0STi/wtwlt1zCdcHRrfcVB6fOt6R6m3mOO7XpQ6gJ42SVuRyE6HYHqQI8Gjpca/rLuE8M7sPIJJBd6v1ysqFeTshfFrGyFkbFuEj3jkd8xvHwGDaWvnxSzbvbEWL8zmbqDHQgoWJexy2oyhWipEPs92qwk8G3vWAzu2zgHuHWSaJ5HXJDX7vsKoOSFLarVxpqkdXEX1hDgiMkTepzmLB2MIiDlVsZ3DwIDAQAB",
   "minimum_chrome_version": "120",

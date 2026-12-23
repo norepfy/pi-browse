@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { lstatSync, readdirSync, rmSync } from "node:fs";
 import { createConnection } from "node:net";
 import { join } from "node:path";
@@ -8,6 +8,16 @@ import { frame, frames, isObject, replyLimit, requestLimit, timeout } from "./fr
 import { privateDir } from "./paths.mjs";
 
 /** @import { Socket } from "node:net" */
+
+const installer = fileURLToPath(new URL("./install.mjs", import.meta.url));
+
+/** @returns {Promise<"done" | "busy" | "failed">} */
+export function syncExtension() {
+  return new Promise(resolve => {
+    execFile(process.execPath, [installer, "--sync"], {timeout: 20000}, error =>
+      resolve(!error ? "done" : error.code === 75 ? "busy" : "failed"));
+  });
+}
 
 export class SetupRequired extends Error {}
 
@@ -87,8 +97,7 @@ export async function request(payload, signal, prepare = true) {
         throw Error("Chrome not connected; check the configured Chrome user data directory and enable Pi Browse.");
       // Prepare the user-level host registration once the tool is first used.
       // No browser UI can be automated here; report the exact remaining step.
-      const installer = new URL("./install.mjs", import.meta.url);
-      const prepared = spawnSync(process.execPath, [fileURLToPath(installer), "--prepare"], { encoding: "utf8", timeout: 15_000 });
+      const prepared = spawnSync(process.execPath, [installer, "--prepare"], { encoding: "utf8", timeout: 15_000 });
       const output = prepared.stdout?.trim();
       const detail = prepared.error?.message || prepared.stderr?.trim();
       if (prepared.status !== 0) throw Error(`Chrome not connected; setup failed${detail ? `: ${detail}` : ""}`);

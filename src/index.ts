@@ -2,10 +2,10 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { constants, existsSync, openSync, closeSync, fstatSync, readSync, lstatSync } from "node:fs";
 import { join, basename } from "node:path";
-import { homedir } from "node:os";
 import { createHash, type Hash } from "node:crypto";
 import { operations, validate, type Command } from "../chrome/protocol.js";
 import { MissingReply, request, SetupRequired, syncExtension } from "../native/client.mjs";
+import { defaultDir } from "../native/paths.mjs";
 
 const fields = {
   ref: Type.Optional(Type.String()),
@@ -27,10 +27,13 @@ const parameters = Type.Object({
 
 // Never give a page or the model a filesystem primitive. Users stage individual
 // files here; only the isolated script receives the bytes, never local paths.
-export function staged(name: string, root = join(homedir(), ".local/share/pi-browse/uploads")) {
+export function staged(name: string, root = join(process.env.PI_BROWSE_DIR ?? defaultDir(), "uploads")) {
   if (!name || basename(name) !== name || name.startsWith(".") || !existsSync(root) || !lstatSync(root).isDirectory())
     throw Error("Stage a regular file in " + root + " and pass only its filename.");
-  const fd = openSync(join(root, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const file = join(root, name);
+  const entry = lstatSync(file, { throwIfNoEntry: false });
+  if (!entry?.isFile()) throw Error("Expected a regular file up to 700 KiB.");
+  const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.size > 700 * 1024 || stat.nlink !== 1) throw Error("Expected a regular file up to 700 KiB.");

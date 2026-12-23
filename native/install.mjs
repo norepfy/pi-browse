@@ -1,16 +1,27 @@
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isAbsolute, join } from "node:path";
 import { name, origin } from "./identity.mjs";
-import { privateDir } from "./paths.mjs";
+import { isWindows, privateDir } from "./paths.mjs";
+
+const regKey = `HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\${name}`;
+
+function queryRegistry() {
+  const result = spawnSync("reg", ["query", regKey, "/ve"], { encoding: "utf8" });
+  if (result.status !== 0 || !result.stdout) return "";
+  const match = result.stdout.match(/REG_SZ\s+(.+)/);
+  return match ? match[1].trim() : "";
+}
 
 function userDataDir() {
   const env = process.env;
   if (env.PI_BROWSE_USER_DATA_DIR) return env.PI_BROWSE_USER_DATA_DIR;
+  if (process.platform === "win32") return join(env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "Google", "Chrome", "User Data");
   if (process.platform === "darwin") return join(homedir(), "Library/Application Support/Google/Chrome");
-  if (process.platform !== "linux") throw Error("pi-browse supports Chrome on Linux and macOS");
+  if (process.platform !== "linux") throw Error("pi-browse supports Chrome on Linux, macOS, and Windows");
   // A temporary HOME may still inherit the real desktop's XDG_CONFIG_HOME.
   const config = env.CHROME_CONFIG_HOME || env.XDG_CONFIG_HOME;
   const root = config?.startsWith(homedir() + "/") ? config : join(homedir(), ".config");
@@ -33,7 +44,7 @@ if (process.env.PI_BROWSE_DIR && !process.env.PI_BROWSE_USER_DATA_DIR)
 const profile = userDataDir();
 if (!isAbsolute(profile)) throw Error("Chrome user data directory must be absolute");
 const dir = privateDir(true);
-const launcher = join(dir, "host");
+const launcher = join(dir, isWindows ? "host.cmd" : "host");
 const hosts = join(profile, "NativeMessagingHosts");
 const manifest = join(hosts, name + ".json");
 const extension = join(dir, "chrome");
@@ -62,7 +73,10 @@ for (const file of files) hash.update(file).update(readFileSync(join(source,file
 const info = JSON.parse(readFileSync(join(source,"manifest.json"),"utf8"));
 info.version_name = info.version + "-" + hash.digest("hex").slice(0,12);
 const label = "Pi Browse " + info.version_name + " — " + extension;
-const registered = existsSync(manifest) && JSON.parse(readFileSync(manifest,"utf8")).path === launcher;
+const registeredManifest = existsSync(manifest) && JSON.parse(readFileSync(manifest,"utf8")).path === launcher;
+const registered = isWindows
+  ? registeredManifest && queryRegistry().toLowerCase() === manifest.toLowerCase()
+  : registeredManifest;
 /** @param {string} file */
 const contents = file => file === "manifest.json" ? JSON.stringify(info,null,2) :
   readFileSync(join(source,file),"utf8");
@@ -74,12 +88,20 @@ function deploy() {
   for (const f of files) install(join(extension,f),contents(f),0o600);
   /** @param {string} value */
   const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
-  install(launcher, `#!/bin/sh
-export PI_BROWSE_DIR=${quote(dir)}
-exec ${quote(process.execPath)} ${quote(join(runtime, "host.mjs"))} "$@"
-`, 0o700);
+  /** @param {string} value */
+  const escapeCmd = value => {
+    if (/["\r\n]/.test(value)) throw Error("Unsupported characters in Windows path: " + value);
+    return value.replaceAll("%", "%%");
+  };
+  const launcherBody = isWindows
+    ? `@echo off\r\nset "PI_BROWSE_DIR=${escapeCmd(dir)}"\r\n"${escapeCmd(process.execPath)}" "${escapeCmd(join(runtime, "host.mjs"))}" %*\r\n`
+    : `#!/bin/sh\nexport PI_BROWSE_DIR=${quote(dir)}\nexec ${quote(process.execPath)} ${quote(join(runtime, "host.mjs"))} "$@"\n`;
+  install(launcher, launcherBody, 0o700);
   install(manifest,JSON.stringify({name,description:"Pi Browse local bridge",path:launcher,type:"stdio",
     allowed_origins:[origin]},null,2)+"\n",0o600);
+  if (isWindows) {
+    execFileSync("reg", ["add", regKey, "/ve", "/t", "REG_SZ", "/d", manifest, "/f"], { stdio: "pipe" });
+  }
   install(marker,JSON.stringify({version:info.version_name,manifest,files,source}),0o600);
 }
 
@@ -139,7 +161,10 @@ if (mode === "--status" || mode === "--reload" || mode === "--sync") {
 
 if (mode === "--uninstall") {
   if (!metadata.version || metadata.manifest !== manifest) throw Error("No matching managed installation.");
-  if (registered) rmSync(manifest);
+  if (isWindows && queryRegistry().toLowerCase() === manifest.toLowerCase()) {
+    spawnSync("reg", ["delete", regKey, "/f"], { stdio: "pipe" });
+  }
+  if (registeredManifest) rmSync(manifest);
   for (const file of [launcher,marker,...nativeFiles.map(f=>join(runtime,f)),...files.map(f=>join(extension,f))]) rmSync(file,{force:true});
   console.log("Removed user-level registration and managed files. Remove Pi Browse in chrome://extensions. Staged files are preserved.");
   process.exit(0);
@@ -154,7 +179,7 @@ if (!installed || mode === "--install") {
   deploy();
 }
 console.log(`${installed && mode === "--prepare" ? "Pi Browse " + metadata.version + " — " + extension : label}
-Native Messaging ready: ${manifest}
+Native Messaging ready: ${isWindows ? `${manifest} (${regKey})` : manifest}
 Open chrome://extensions and keep Developer mode on.
 Click Load unpacked and select the folder below, or enable Pi Browse if already installed:
 ${extension}

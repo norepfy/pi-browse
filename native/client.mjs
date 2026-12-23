@@ -1,11 +1,11 @@
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { execFile, spawnSync } from "node:child_process";
-import { lstatSync, readdirSync, rmSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import { frame, frames, isObject, replyLimit, requestLimit, timeout } from "./frames.mjs";
-import { privateDir } from "./paths.mjs";
+import { isWindows, pipeName, pipePattern, privateDir } from "./paths.mjs";
 
 /** @import { Socket } from "node:net" */
 
@@ -40,14 +40,22 @@ async function findHost(signal) {
   try {
     const dir = privateDir();
     for (const file of readdirSync(dir)) {
-      if (!/^[a-f0-9]{12}\.sock$/.test(file)) continue;
+      const pattern = isWindows ? /^[a-f0-9]{12}\.pipe$/ : /^[a-f0-9]{12}\.sock$/;
+      if (!pattern.test(file)) continue;
       const path = join(dir, file);
       const stat = lstatSync(path, { throwIfNoEntry: false });
       if (!stat) continue;
-      if (!stat.isSocket() || stat.uid !== process.getuid?.() || stat.mode & 0o077) {
+      let endpoint = path;
+      if (isWindows) {
+        if (!stat.isFile()) throw Error("Unsafe pi-browse endpoint: " + path);
+        endpoint = readFileSync(path, "utf8").trim();
+        if (!pipePattern.test(endpoint) || endpoint !== pipeName(dir, file.slice(0, -5))) {
+          throw Error("Unsafe pi-browse endpoint: " + path);
+        }
+      } else if (!stat.isSocket() || stat.uid !== process.getuid?.() || stat.mode & 0o077) {
         throw Error("Unsafe pi-browse socket: " + path);
       }
-      const socket = createConnection({ path, signal });
+      const socket = createConnection({ path: endpoint, signal });
       // A candidate can disconnect while we're still checking other hosts.
       socket.on("error", () => {});
       try {
@@ -55,7 +63,10 @@ async function findHost(signal) {
       } catch (error) {
         socket.destroy();
         if (!isObject(error)) throw error;
-        if (error.code === "ENOENT") continue;
+        if (error.code === "ENOENT") {
+          if (isWindows) rmSync(path, { force: true });
+          continue;
+        }
         if (error.code !== "ECONNREFUSED") throw error;
         // Published only after listen(), never reused, even after SIGKILL.
         rmSync(path, { force: true });

@@ -10,7 +10,7 @@
 
 ## 一次性安装
 
-需要 Linux 或 macOS、Node.js 22.19+、Chrome 120+ 和 Pi。
+需要 Linux、macOS 或 Windows、Node.js 22.19+、Chrome 120+ 和 Pi。
 
 > **安装前请注意**：启用后，同一系统用户下的其他进程也能读写这个 Chrome 个人资料中的普通网页，无需逐次授权。网页内容和表单值可能发给模型提供商并保存在会话里。只在可信环境中使用。
 
@@ -26,14 +26,14 @@ pi install git:github.com/norepfy/pi-browse
 
 **3. 在 Chrome 里打开 `chrome://extensions`。**
 
-打开右上角的「开发者模式」，点击「加载已解压的扩展程序」，选择上一步给出的目录（默认是 `~/.local/share/pi-browse/chrome/`，不是项目目录）。
+打开右上角的「开发者模式」，点击「加载已解压的扩展程序」，选择上一步给出的目录（Linux/macOS 默认是 `~/.local/share/pi-browse/chrome/`，Windows 默认是 `%LOCALAPPDATA%\pi-browse\chrome\`，不是项目目录）。
 
 **4. 回到 Pi，查看底部状态栏。** 连接时显示「💡 Chrome」，断开时显示「🔌 Chrome」，重连后自动更新。若一直未连接，运行 `/pi-browse-setup` 查看原因。
 
 ## 使用提示
 
 - 保持开发者模式开启，只在一个 Chrome 个人资料中启用 Pi Browse。截图或排查问题时，Chrome 可能显示调试横幅。
-- 上传文件前，先把文件放进 `~/.local/share/pi-browse/uploads/`，再告诉 Pi 文件名。只支持不超过 700 KiB 的普通文件，不支持链接。
+- 上传文件前，先把文件放进 `~/.local/share/pi-browse/uploads/`（Windows 为 `%LOCALAPPDATA%\pi-browse\uploads\`），再告诉 Pi 文件名。只支持不超过 700 KiB 的普通文件，不支持链接。
 - 提交后没看到回执，先核对页面，别重复提交。遇到验证码或限流时，停下来手动处理。
 
 ## 更新与卸载

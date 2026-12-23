@@ -5,12 +5,12 @@ import { createServer } from "node:net";
 import { basename, join } from "node:path";
 import { frame, frames, isObject, replyLimit, requestLimit, timeout } from "./frames.mjs";
 import { origin } from "./identity.mjs";
-import { privateDir } from "./paths.mjs";
+import { isWindows, pipeName, privateDir } from "./paths.mjs";
 
 /** @import { Socket } from "node:net" */
 
 if (process.argv[2] !== origin) throw Error("Unexpected Chrome extension origin");
-process.umask(0o077);
+if (!isWindows) process.umask(0o077);
 
 /** @type {Map<number, Socket>} */
 const pending = new Map();
@@ -77,16 +77,24 @@ async function serve(socket) {
   }
 }
 
-// Only advertise a listening socket. Unique paths avoid clobbering a live
+// Only advertise a listening endpoint. Unique names avoid clobbering a live
 // host when two Chrome profiles start or a service worker restarts.
-const path = join(privateDir(), randomBytes(6).toString("hex"));
+const dir = privateDir();
+const id = randomBytes(6).toString("hex");
+const path = join(dir, id);
+const marker = isWindows ? path + ".pipe" : path + ".sock";
+const endpoint = isWindows ? pipeName(dir, id) : path;
 const server = createServer(serve);
 server.maxConnections = 64;
-server.listen(path);
+server.listen(endpoint);
 await once(server, "listening");
-chmodSync(path, 0o600);
-renameSync(path, path + ".sock");
-process.on("exit", () => rmSync(path + ".sock", { force: true }));
+if (isWindows) {
+  writeFileSync(path, endpoint, { flag: "wx", mode: 0o600 });
+} else {
+  chmodSync(path, 0o600);
+}
+renameSync(path, marker);
+process.on("exit", () => rmSync(marker, { force: true }));
 for (const event of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(event, () => process.exit(0));
 process.stdout.on("error", () => process.exit(1));
 process.stdout.write(frame({ ready: true }, requestLimit));

@@ -48,7 +48,12 @@ async function findHost(signal) {
       let endpoint = path;
       if (isWindows) {
         if (!stat.isFile()) throw Error("Unsafe pi-browse endpoint: " + path);
-        endpoint = readFileSync(path, "utf8").trim();
+        try { endpoint = readFileSync(path, "utf8"); }
+        catch (error) {
+          // A retiring host can remove just this marker after lstat.
+          if (isObject(error) && error.code === "ENOENT") continue;
+          throw error;
+        }
         if (!pipePattern.test(endpoint) || endpoint !== pipeName(dir, file.slice(0, -5))) {
           throw Error("Unsafe pi-browse endpoint: " + path);
         }

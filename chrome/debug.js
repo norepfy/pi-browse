@@ -2,6 +2,19 @@ import { diagnostics } from "./diagnostics.js";
 
 /** @typedef {import("./protocol.js").Command} Command */
 
+/** @param {string | undefined} file @param {string} value */
+function uploadSnapshot(file, value) {
+  if (typeof file !== "string") return false;
+  const windows = /^[a-z]:\\/i.test(file);
+  if (!windows && !file.startsWith("/")) return false;
+  const parts = file.slice(windows ? 3 : 1).split(windows ? "\\" : "/");
+  if (!value || value.startsWith(".") || parts.at(-1) !== value ||
+      !/^\.upload-[a-zA-Z0-9]{6}$/.test(parts.at(-2) ?? "")) return false;
+  return parts.every(part => part && part !== "." && part !== ".." && !/[\\/\0]/.test(part) &&
+    (!windows || !/[<>:"|?*\x00-\x1f]|[. ]$/.test(part) &&
+      !/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)/i.test(part)));
+}
+
 // Never execute page JS in an extension world. Only the worker chooses
 // the debugger target, protocol method and context.
 /** @param {typeof chrome.debugger} api @param {number} [timeoutMs] */
@@ -72,8 +85,7 @@ export function debugging(api, timeoutMs) {
     if (op === "eval" && previous) throw Error("Stop the trace before eval.");
     if (op === "upload") {
       if (previous) throw Error("Stop the trace before a trusted upload.");
-      if (!cmd.trusted || !cmd.file?.startsWith("/") || !cmd.file.endsWith("/"+value) ||
-          !/\/\.upload-[a-zA-Z0-9]{6}\/[^/]+$/.test(cmd.file))
+      if (!cmd.trusted || !uploadSnapshot(cmd.file, value))
         throw Error("Missing native upload snapshot. Check the installed version.");
       if (!await chrome.extension.isAllowedFileSchemeAccess())
         throw Error("Chrome does not allow trusted file selection. No file selected.");

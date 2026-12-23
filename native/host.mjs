@@ -2,10 +2,10 @@ import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { chmodSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { frame, frames, isObject, replyLimit, requestLimit, timeout } from "./frames.mjs";
 import { origin } from "./identity.mjs";
-import { isWindows, pipeName, privateDir } from "./paths.mjs";
+import { isWindows, pipeName, privateDir, uploadName } from "./paths.mjs";
 
 /** @import { Socket } from "node:net" */
 
@@ -28,7 +28,7 @@ function discard(dir) {
 process.on("exit",()=>{ for (const dir of copies) discard(dir); });
 /** @param {unknown} value @param {unknown} data */
 function snapshot(value,data) {
-  if (typeof value !== "string" || !value || value.startsWith(".") || basename(value) !== value ||
+  if (typeof value !== "string" || !uploadName(value) ||
       typeof data !== "string" || copies.size >= 32) return;
   const bytes = Buffer.from(data,"base64");
   if (bytes.toString("base64") !== data || bytes.length > 700*1024) return;

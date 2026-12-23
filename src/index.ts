@@ -1,11 +1,11 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { constants, existsSync, openSync, closeSync, fstatSync, readSync, lstatSync } from "node:fs";
-import { join, basename } from "node:path";
+import { join } from "node:path";
 import { createHash, type Hash } from "node:crypto";
 import { operations, validate, type Command } from "../chrome/protocol.js";
 import { MissingReply, request, SetupRequired, syncExtension } from "../native/client.mjs";
-import { defaultDir } from "../native/paths.mjs";
+import { defaultDir, uploadName } from "../native/paths.mjs";
 
 const fields = {
   ref: Type.Optional(Type.String()),
@@ -28,17 +28,18 @@ const parameters = Type.Object({
 // Never give a page or the model a filesystem primitive. Users stage individual
 // files here; only the isolated script receives the bytes, never local paths.
 export function staged(name: string, root = join(process.env.PI_BROWSE_DIR ?? defaultDir(), "uploads")) {
-  if (!name || basename(name) !== name || name.startsWith(".") || !existsSync(root) || !lstatSync(root).isDirectory())
+  if (!uploadName(name) || !existsSync(root) || !lstatSync(root).isDirectory())
     throw Error("Stage a regular file in " + root + " and pass only its filename.");
   const file = join(root, name);
-  const entry = lstatSync(file, { throwIfNoEntry: false });
+  const entry = lstatSync(file, { bigint: true, throwIfNoEntry: false });
   if (!entry?.isFile()) throw Error("Expected a regular file up to 700 KiB.");
   const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > 700 * 1024 || stat.nlink !== 1) throw Error("Expected a regular file up to 700 KiB.");
-    const data = Buffer.alloc(stat.size);
-    if (readSync(fd, data) !== stat.size) throw Error("Staged file changed.");
+    const stat = fstatSync(fd, { bigint: true });
+    if (stat.dev !== entry.dev || stat.ino !== entry.ino) throw Error("Staged file changed.");
+    if (!stat.isFile() || stat.size > 700n * 1024n || stat.nlink !== 1n) throw Error("Expected a regular file up to 700 KiB.");
+    const data = Buffer.alloc(Number(stat.size));
+    if (readSync(fd, data) !== data.length) throw Error("Staged file changed.");
     return data.toString("base64");
   } finally { closeSync(fd); }
 }

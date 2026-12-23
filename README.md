@@ -1,58 +1,62 @@
 # pi-browse
 
-让 Pi 直接用你已登录的 Chrome。它可以接着填你打开的表单，也可以在后台开新标签查资料。退出 Pi 不会关掉网页。
+[简体中文](README.zh.md)
 
-直接告诉 Pi 你想做什么，比如：
+Let [Pi](https://pi.dev/) work directly in your signed-in Chrome browser. It can continue filling a form you already have open or open new tabs in the background to look things up. Closing Pi does not close your browser tabs.
 
-- 「帮我总结 Chrome 里打开的那篇关于 SQLite 的文章。」
-- 「找到报销单 #184，把部门改成运营，其他字段别动，先不提交。」
-- 「刚才点了提交没反应。帮我查一下页面提示和网络请求，别再点一次。」
+Just tell Pi what you want to do, for example:
 
-## 一次性安装
+- "Summarize the SQLite article currently open in Chrome."
+- "Find expense report #184, change the department to Operations, leave every other field alone, and don't submit yet."
+- "I just clicked submit and nothing happened. Check the page message and network requests without clicking again."
 
-需要 Linux、macOS 或 Windows、Node.js 22.19+、Chrome 120+ 和 Pi。
+## One-time setup
 
-> **安装前请注意**：启用后，同一系统用户下的其他进程也能读写这个 Chrome 个人资料中的普通网页，无需逐次授权。网页内容和表单值可能发给模型提供商并保存在会话里。只在可信环境中使用。
+Requires Linux, macOS, or Windows, Node.js 22.19+, Chrome 120+, and Pi.
 
-**1. 在终端安装 Pi 扩展。**
+> **Read before installing:** Once enabled, other processes running as the same OS user can read and write ordinary tabs in this Chrome profile without per-action prompts. Page contents and form values may be sent to your model provider and stored in the session. Use only in trusted environments.
+
+**1. Install the Pi extension in your terminal.**
 
 ```sh
 pi install git:github.com/norepfy/pi-browse
 ```
 
-**2. 在 Pi 中执行 `/reload`，再执行 `/pi-browse-setup`。**
+**2. Run `/reload` in Pi, then run `/pi-browse-setup`.**
 
-命令会准备安装文件并显示 Chrome 扩展目录。如果提示「Chrome 已连接」，就不需要继续了。
+This prepares the native files and prints the Chrome extension directory. If it reports "Chrome 已连接" (Chrome connected), you're already done.
 
-**3. 在 Chrome 里打开 `chrome://extensions`。**
+**3. Open `chrome://extensions` in Chrome.**
 
-打开右上角的「开发者模式」，点击「加载已解压的扩展程序」，选择上一步给出的目录（Linux/macOS 默认是 `~/.local/share/pi-browse/chrome/`，Windows 默认是 `%LOCALAPPDATA%\pi-browse\chrome\`，不是项目目录）。
+Enable **Developer mode** (top right), click **Load unpacked**, and select the directory printed in step 2 (default: `~/.local/share/pi-browse/chrome/` on Linux/macOS, or `%LOCALAPPDATA%\pi-browse\chrome\` on Windows—not the project directory).
 
-**4. 回到 Pi，查看底部状态栏。** 连接时显示「💡 Chrome」，断开时显示「🔌 Chrome」，重连后自动更新。若一直未连接，运行 `/pi-browse-setup` 查看原因。
+**4. Return to Pi and check the footer.** It shows `💡 Chrome` when connected and `🔌 Chrome` when disconnected, updating automatically on reconnect. If it stays disconnected, run `/pi-browse-setup` to diagnose.
 
-## 使用提示
+## Usage tips
 
-- 保持开发者模式开启，只在一个 Chrome 个人资料中启用 Pi Browse。截图或排查问题时，Chrome 可能显示调试横幅。
-- 上传文件前，先把文件放进 `~/.local/share/pi-browse/uploads/`（Windows 为 `%LOCALAPPDATA%\pi-browse\uploads\`），再告诉 Pi 文件名。只支持不超过 700 KiB 的普通文件，不支持链接。
-- 提交后没看到回执，先核对页面，别重复提交。遇到验证码或限流时，停下来手动处理。
+- Keep Developer mode enabled and turn on Pi Browse in **only one** Chrome profile. Chrome may display a debugging banner while taking screenshots or inspecting a page.
+- Before uploading a file, place it in `~/.local/share/pi-browse/uploads/` (`%LOCALAPPDATA%\pi-browse\uploads\` on Windows) and give Pi the filename. Only regular files up to 700 KiB are supported (no symlinks).
+- If you click submit and see no receipt, inspect the page first—do not submit again. Stop and handle CAPTCHAs or rate limits manually.
 
-## 更新与卸载
+## Update & uninstall
 
-用 `pi list` 找到 pi-browse 的安装目录。下面的 `node` 命令都在这个目录里执行。
+Find the `pi-browse` install directory with `pi list`. Run the `node` commands below from that directory.
 
-**更新**：运行 `pi update git:github.com/norepfy/pi-browse`，然后在 Pi 中执行 `/reload` 或重启 Pi。交互会话首次连接 Chrome 时会自动同步已安装的扩展；版本一致不重载，浏览器正忙则稍后重试。旧项目不会自动降级新版。
+**Update:** Run `pi update git:github.com/norepfy/pi-browse`, then run `/reload` or restart Pi. An interactive session automatically syncs the installed extension on its first Chrome connection (it skips reloading if versions match and retries later if the browser is busy). Older projects do not downgrade a newer version.
 
-若提示更新未确认，用 `node native/install.mjs --status` 检查版本。确认权限和浏览器任务状态后，可手动执行 `node native/install.mjs` 和 `node native/install.mjs --reload`。
+If the update is reported as unconfirmed, check versions with `node native/install.mjs --status`. After verifying permissions and active browser tasks, you can run `node native/install.mjs` and `node native/install.mjs --reload` manually.
 
-**卸载**：先在 `chrome://extensions` 移除 Pi Browse，再运行：
+**Uninstall:** First remove Pi Browse in `chrome://extensions`, then run:
 
 ```sh
 node native/install.mjs --uninstall
 pi remove git:github.com/norepfy/pi-browse
 ```
 
-卸载会保留 `uploads/` 里的文件。
+Uninstalling keeps files in `uploads/`.
 
-## 自定义 Chrome 数据目录
+## Custom Chrome data directory
 
-如需使用非默认 Chrome 数据目录，请在安装和运行 Pi 时设置相同的 `PI_BROWSE_USER_DATA_DIR`，指向 Chrome 的 `--user-data-dir`，不是其中的 `Default`。如需更改默认的 `~/.local/share/pi-browse`，另设 `PI_BROWSE_DIR` 为绝对路径，必须同时指定 `PI_BROWSE_USER_DATA_DIR`。
+On Windows, the Chrome native-messaging registry entry is shared across all profiles for the same OS user. Fresh installs only support the default directory; use a separate Windows user for isolation. The installer will not overwrite an entry pointing elsewhere.
+
+On Linux/macOS, to use a non-default Chrome data directory, set the same `PI_BROWSE_USER_DATA_DIR` (pointing to Chrome's `--user-data-dir`, not the `Default` subfolder) when installing and running Pi. To change the default `~/.local/share/pi-browse`, also set `PI_BROWSE_DIR` to an absolute path alongside `PI_BROWSE_USER_DATA_DIR`.

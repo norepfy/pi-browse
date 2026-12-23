@@ -26,6 +26,14 @@ export function pipeName(dir, id) {
   return `\\\\.\\pipe\\pi-browse-${scope}-${id}`;
 }
 
+/** @param {string} value @param {boolean} [windows] */
+export function uploadName(value, windows = isWindows) {
+  if (!value || value.startsWith(".") || /[/\\\0]/.test(value)) return false;
+  // Reject NTFS streams, device names and trailing characters Win32 strips.
+  return !windows || (!/[<>:"|?*\x00-\x1f]|[. ]$/.test(value) &&
+    !/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)/i.test(value));
+}
+
 export function privateDir(create = false) {
   const path = process.env.PI_BROWSE_DIR ?? defaultDir();
   if (!isAbsolute(path)) throw Error("PI_BROWSE_DIR must be absolute");

@@ -1,19 +1,40 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isAbsolute, join } from "node:path";
 import { name, origin } from "./identity.mjs";
 import { isWindows, privateDir } from "./paths.mjs";
 
-const regKey = `HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\${name}`;
-
-function queryRegistry() {
-  const result = spawnSync("reg", ["query", regKey, "/ve"], { encoding: "utf8" });
-  if (result.status !== 0 || !result.stdout) return "";
-  const match = result.stdout.match(/REG_SZ\s+(.+)/);
-  return match ? match[1].trim() : "";
+const regKey = `Software\\Google\\Chrome\\NativeMessagingHosts\\${name}`;
+// HKCU is shared by all Chrome profiles. Compare Unicode strings in Windows,
+// not localized reg.exe output. Recheck ownership in the mutating operation.
+/** @param {"query"|"add"|"remove"} action */
+function registry(action) {
+  const shell = join(process.env.SystemRoot ?? "C:\\Windows", "System32/WindowsPowerShell/v1.0/powershell.exe");
+  const script = `
+    $ErrorActionPreference = 'Stop'
+    $root = [Microsoft.Win32.Registry]::CurrentUser
+    $path = '${regKey}'
+    $action = $env:PI_REG_ACTION
+    $key = $root.OpenSubKey($path, ($action -ne 'query'))
+    if ($action -eq 'add' -and !$key) { $key = $root.CreateSubKey($path) }
+    if (!$key -or $key.GetValueNames() -notcontains '') {
+      if ($action -ne 'add') { return 'missing' }
+      $key.SetValue('', $env:PI_REG_MANIFEST, 'String')
+    }
+    if ($key.GetValueKind('') -ne 'String' -or
+        ![string]::Equals($key.GetValue(''), $env:PI_REG_MANIFEST, 'OrdinalIgnoreCase')) { return 'conflict' }
+    if ($action -eq 'remove') { $key.DeleteValue('') }
+    return 'owned'
+  `;
+  const result = execFileSync(shell, ["-NoProfile","-NonInteractive","-Command",script], {
+    env: {...process.env, PI_REG_ACTION:action, PI_REG_MANIFEST:manifest},
+    encoding:"utf8", windowsHide:true, timeout:10_000,
+  }).trim();
+  if (!["missing","conflict","owned"].includes(result)) throw Error("Unexpected Windows registry response.");
+  return result;
 }
 
 function userDataDir() {
@@ -54,54 +75,99 @@ const marker = join(dir, "installed.json");
 const mode = process.argv[2] ?? "--install";
 if (!["--sync","--install","--prepare","--status","--reload","--uninstall"].includes(mode)) throw Error("Unknown install mode.");
 
-// One Chrome installation can be shared by multiple Pi processes.
-if (mode === "--sync") {
+// Publish a nonempty directory atomically. Reapers can only remove the
+// observed owner's unique file; rmdir cannot evict a replacement owner.
+function lockSync() {
   const lock = join(dir, "sync.lock");
-  try { mkdirSync(lock); }
-  catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "EEXIST") process.exit(75);
+  const token = process.pid + "-" + randomUUID();
+  const tmp = join(dir, ".sync-" + token);
+  try {
+    const stat = lstatSync(lock, {throwIfNoEntry:false});
+    if (stat) {
+      if (!stat.isDirectory()) throw Error("Unsafe sync.lock");
+      const entries = readdirSync(lock);
+      if (!entries.length) {
+        // Older installers used an empty directory for the whole sync.
+        if (Date.now() - stat.mtimeMs < 60_000) process.exit(75);
+      } else {
+        const owner = entries[0];
+        const pid = /^(\d+)-[a-f0-9-]{36}$/.exec(owner);
+        if (entries.length !== 1 || !pid) throw Error("Unknown sync.lock owner");
+        try { process.kill(Number(pid[1]), 0); process.exit(75); }
+        catch (error) {
+          if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) process.exit(75);
+        }
+        rmSync(join(lock,owner));
+      }
+      rmdirSync(lock);
+    }
+    mkdirSync(tmp);
+    try {
+      writeFileSync(join(tmp,token), "");
+      renameSync(tmp, lock);
+    } finally { rmSync(tmp, {recursive:true,force:true}); }
+  } catch (error) {
+    if (error instanceof Error && "code" in error && (error.code === "ENOENT" || existsSync(lock) &&
+        ["ENOTEMPTY","EEXIST","EPERM","EACCES"].includes(String(error.code)))) process.exit(75);
     throw error;
   }
   process.on("SIGTERM", () => process.exit(1));
-  process.on("exit", () => rmdirSync(lock));
+  process.on("exit", () => {
+    rmSync(join(lock,token));
+    rmdirSync(lock);
+  });
 }
+if (mode === "--sync") lockSync();
 const metadata = existsSync(marker) ? JSON.parse(readFileSync(marker,"utf8")) : {};
 const source = join(import.meta.dirname,"../chrome");
 const files = readdirSync(source).filter(f=>/^[\w-]+\.js$/.test(f) || f==="manifest.json").sort();
-const hash = createHash("sha256").update(extension);
+// Publish the entry point last: the new host imports helpers absent in older builds.
+const nativeFiles = ["paths.mjs","identity.mjs","frames.mjs","host.mjs"];
+const native = nativeFiles.map(file => ({
+  file, path:join(runtime,file), contents:readFileSync(join(import.meta.dirname,file),"utf8"),
+}));
+/** @param {string} value */
+const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+function windowsLauncher() {
+  if (/["\r\n]/.test(process.execPath)) throw Error("Unsupported Windows executable path");
+  // %~dp0 expands to the launcher's Unicode directory, independent of the
+  // batch file code page. Only Node's absolute path needs to be embedded.
+  return "@echo off\r\nsetlocal DisableDelayedExpansion\r\n" +
+    (/[^\x00-\x7f]/.test(process.execPath) ? "chcp 65001 >nul || exit /b 1\r\n" : "") +
+    'set "PI_BROWSE_DIR=%~dp0"\r\n' +
+    `"${process.execPath.replaceAll("%", "%%")}" "%~dp0native\\host.mjs" %*\r\n`;
+}
+const launcherBody = isWindows ? windowsLauncher() :
+  `#!/bin/sh\nexport PI_BROWSE_DIR=${quote(dir)}\nexec ${quote(process.execPath)} ${quote(join(runtime, "host.mjs"))} "$@"\n`;
+const hash = createHash("sha256").update(extension).update(launcherBody);
+for (const {file,contents} of native) hash.update(file).update(contents);
 for (const file of files) hash.update(file).update(readFileSync(join(source,file)));
 const info = JSON.parse(readFileSync(join(source,"manifest.json"),"utf8"));
 info.version_name = info.version + "-" + hash.digest("hex").slice(0,12);
 const label = "Pi Browse " + info.version_name + " — " + extension;
-const registeredManifest = existsSync(manifest) && JSON.parse(readFileSync(manifest,"utf8")).path === launcher;
-const registered = isWindows
-  ? registeredManifest && queryRegistry().toLowerCase() === manifest.toLowerCase()
-  : registeredManifest;
+const hasManifest = existsSync(manifest);
+const registeredManifest = hasManifest && JSON.parse(readFileSync(manifest,"utf8")).path === launcher;
+const registration = isWindows ? registry("query") : undefined;
+const registered = registeredManifest && (!isWindows || registration === "owned");
 /** @param {string} file */
 const contents = file => file === "manifest.json" ? JSON.stringify(info,null,2) :
   readFileSync(join(source,file),"utf8");
 
-const nativeFiles = ["host.mjs","paths.mjs","identity.mjs","frames.mjs"];
 function deploy() {
+  if (isWindows) {
+    if (registration === "conflict" || (hasManifest && !registeredManifest))
+      throw Error("Windows Chrome already has a different Pi Browse registration. Uninstall it first.");
+    if (process.env.PI_BROWSE_USER_DATA_DIR && !(registered && metadata.manifest === manifest))
+      throw Error("Windows Chrome registration is user-wide. Isolated installations require a separate Windows account.");
+  }
   for (const folder of [hosts,extension,runtime,join(dir,"uploads")]) mkdirSync(folder,{recursive:true,mode:0o700});
-  for (const f of nativeFiles) install(join(runtime,f),readFileSync(join(import.meta.dirname,f),"utf8"),0o600);
+  for (const {path,contents} of native) install(path,contents,0o600);
   for (const f of files) install(join(extension,f),contents(f),0o600);
-  /** @param {string} value */
-  const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
-  /** @param {string} value */
-  const escapeCmd = value => {
-    if (/["\r\n]/.test(value)) throw Error("Unsupported characters in Windows path: " + value);
-    return value.replaceAll("%", "%%");
-  };
-  const launcherBody = isWindows
-    ? `@echo off\r\nset "PI_BROWSE_DIR=${escapeCmd(dir)}"\r\n"${escapeCmd(process.execPath)}" "${escapeCmd(join(runtime, "host.mjs"))}" %*\r\n`
-    : `#!/bin/sh\nexport PI_BROWSE_DIR=${quote(dir)}\nexec ${quote(process.execPath)} ${quote(join(runtime, "host.mjs"))} "$@"\n`;
   install(launcher, launcherBody, 0o700);
   install(manifest,JSON.stringify({name,description:"Pi Browse local bridge",path:launcher,type:"stdio",
     allowed_origins:[origin]},null,2)+"\n",0o600);
-  if (isWindows) {
-    execFileSync("reg", ["add", regKey, "/ve", "/t", "REG_SZ", "/d", manifest, "/f"], { stdio: "pipe" });
-  }
+  if (isWindows && registration === "missing" && registry("add") !== "owned")
+    throw Error("Windows Chrome registration changed during installation.");
   install(marker,JSON.stringify({version:info.version_name,manifest,files,source}),0o600);
 }
 
@@ -130,7 +196,9 @@ if (mode === "--status" || mode === "--reload" || mode === "--sync") {
   }
   if (mode !== "--status") {
     if (!registered || metadata.manifest !== manifest || metadata.version !== info.version_name ||
-        !files.every(f => existsSync(join(extension,f)) && readFileSync(join(extension,f),"utf8") === contents(f)))
+        !files.every(f => existsSync(join(extension,f)) && readFileSync(join(extension,f),"utf8") === contents(f)) ||
+        !native.every(({path,contents}) => existsSync(path) && readFileSync(path,"utf8") === contents) ||
+        readFileSync(launcher,"utf8") !== launcherBody)
       throw Error("Deployment missing or changed. Run the installer before --reload.");
     if (live !== info.version_name) {
       // A reload can close the socket mid-reply. Send once, then only probe status.
@@ -161,11 +229,9 @@ if (mode === "--status" || mode === "--reload" || mode === "--sync") {
 
 if (mode === "--uninstall") {
   if (!metadata.version || metadata.manifest !== manifest) throw Error("No matching managed installation.");
-  if (isWindows && queryRegistry().toLowerCase() === manifest.toLowerCase()) {
-    spawnSync("reg", ["delete", regKey, "/f"], { stdio: "pipe" });
-  }
+  if (isWindows && registeredManifest && registration === "owned") registry("remove");
   if (registeredManifest) rmSync(manifest);
-  for (const file of [launcher,marker,...nativeFiles.map(f=>join(runtime,f)),...files.map(f=>join(extension,f))]) rmSync(file,{force:true});
+  for (const file of [launcher,marker,...native.map(f=>f.path),...files.map(f=>join(extension,f))]) rmSync(file,{force:true});
   console.log("Removed user-level registration and managed files. Remove Pi Browse in chrome://extensions. Staged files are preserved.");
   process.exit(0);
 }
@@ -174,12 +240,12 @@ if (metadata.manifest && metadata.manifest !== manifest)
 // Offline tool calls may prepare a missing host, not replace a managed build.
 // The connected session checks versions and permissions before upgrading.
 const installed = registered && existsSync(launcher) && metadata.version &&
-  metadata.files?.every(/** @param {string} f */ f=>existsSync(join(extension,f))) && nativeFiles.every(f=>existsSync(join(runtime,f)));
+  metadata.files?.every(/** @param {string} f */ f=>existsSync(join(extension,f))) && native.every(f=>existsSync(f.path));
 if (!installed || mode === "--install") {
   deploy();
 }
 console.log(`${installed && mode === "--prepare" ? "Pi Browse " + metadata.version + " — " + extension : label}
-Native Messaging ready: ${isWindows ? `${manifest} (${regKey})` : manifest}
+Native Messaging ready: ${isWindows ? `${manifest} (HKCU\\${regKey})` : manifest}
 Open chrome://extensions and keep Developer mode on.
 Click Load unpacked and select the folder below, or enable Pi Browse if already installed:
 ${extension}

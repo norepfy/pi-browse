@@ -4,6 +4,9 @@ import { page } from "./page.js";
 
 const stale = "Tab/document changed or unavailable. Run tabs, then see. Verify state before retrying.";
 /** @typedef {import("./protocol.js").Command} Command
+ * @typedef {chrome.webNavigation.WebNavigationTransitionCallbackDetails} Commit
+ * @typedef {{url:string, documentId:string}} DocumentRef
+ * @typedef {{id?:number, url:string, tabs:Map<number, "started" | DocumentRef | null>}} Opening
  * @typedef {{id:number, session:string, url:string, documentId:string, revision:number,
  *   routed?:boolean, needsCheck?:string, snapshot?:{query:string,text:string,rows:boolean}, inspecting:number, since?:number, action?:number}} Handle
  * @typedef {{documentId:string, origin:string, pending:Map<string, number>, droppedThrough:number,
@@ -102,11 +105,32 @@ export function createBrowser(api, reserved = () => false) {
   let sequence = 0;
   let connectionEpoch = 0;
   const debug = api.debugger && debugging(api.debugger);
-  /** @type {Map<number,string>} */
+  /** @type {Map<number, DocumentRef & {session:string}>} */
   const opened = new Map();
+  /** @type {Set<Opening>} */
+  const opening = new Set();
 
-  /** @param {number} id @param {boolean} [routed] */
-  function invalidate(id, routed = false) {
+  // Events may precede tabs.create's reply. Only one matching start followed
+  // by one main-frame commit proves ownership; null is terminal for this open.
+  /** @param {number} id @param {{start:string} | Commit} [event] */
+  function track(id, event) {
+    for (const pending of opening) {
+      if (pending.id != null && pending.id !== id) continue;
+      const previous = pending.tabs.get(id);
+      if (event && "start" in event && previous === undefined && event.start === pending.url)
+        pending.tabs.set(id, "started");
+      else if (event && "documentId" in event && event.documentId && previous === "started" &&
+          event.transitionQualifiers?.every(q => q === "server_redirect") &&
+          (event.url === pending.url || event.transitionQualifiers.length > 0))
+        pending.tabs.set(id, {url:event.url, documentId:event.documentId});
+      else pending.tabs.set(id, null);
+    }
+  }
+
+  /** @param {number} id @param {"route" | Commit} [change] */
+  function invalidate(id, change) {
+    const routed = change === "route";
+    track(id, routed ? undefined : change);
     for (const [key, h] of handles) if (h.id === id) {
       h.routed = routed;
       handles.delete(key);
@@ -121,11 +145,14 @@ export function createBrowser(api, reserved = () => false) {
   api.tabs.onReplaced.addListener((_, old) => removed(old));
   const nav = api.webNavigation;
   /** @param {{frameId:number, tabId:number}} e */
-  const onRoute = e => { if (e.frameId === 0) invalidate(e.tabId, true); };
+  const onRoute = e => { if (e.frameId === 0) invalidate(e.tabId, "route"); };
+  nav.onBeforeNavigate.addListener(e => {
+    if (e.frameId === 0) track(e.tabId, {start:e.url});
+  });
   nav.onCommitted.addListener(e => {
     if (e.frameId !== 0) return;
     if (restrictions.get(e.tabId)?.documentId !== e.documentId) restrictions.delete(e.tabId);
-    invalidate(e.tabId);
+    invalidate(e.tabId, e);
   });
   nav.onHistoryStateUpdated.addListener(onRoute);
   nav.onReferenceFragmentUpdated.addListener(onRoute);
@@ -177,7 +204,7 @@ export function createBrowser(api, reserved = () => false) {
     return f?.documentLifecycle === "active" && web(f.url) ? f : null;
   }
 
-  /** @param {string} session @param {number} id @param {{documentId:string, url:string}} target */
+  /** @param {string} session @param {number} id @param {DocumentRef} target */
   function bind(session, id, { documentId, url }) {
     for (const [key, h] of handles) {
       if (h.session === session && h.id === id && h.documentId === documentId && h.url === url) return key;
@@ -218,17 +245,32 @@ export function createBrowser(api, reserved = () => false) {
     if (!web(value) || !URL.canParse(value)) throw new Error("open needs an http(s) URL in value.");
     const dest = new URL(value);
     if (dest.username || dest.password) throw Error("Do not put credentials in URLs.");
-    const { id } = await api.tabs.create({ url: value, active });
-    if (id == null) throw new Error(stale);
+    /** @type {Opening} */
+    const pending = {url:dest.href, tabs:new Map()};
+    opening.add(pending);
+    try {
+      const { id } = await api.tabs.create({ url: value, active });
+      if (id == null) throw new Error(stale);
+      pending.id = id;
+      const f = await waitForOpen(id);
+      const key = bind(session, id, f);
+      const doc = pending.tabs.get(id);
+      if (opening.has(pending) && doc && doc !== "started" && doc.documentId === f.documentId && doc.url === f.url)
+        opened.set(id, {session, ...doc});
+      return `${key} ${short(publicUrl(f.url), 240)}`;
+    } finally {
+      opening.delete(pending);
+    }
+  }
+
+  /** @param {number} id */
+  async function waitForOpen(id) {
     for (let n = 0; n < 60; n++) {
       const t = await api.tabs.get(id).catch(() => null);
       if (!t) throw new Error(stale);
       if (!t.pendingUrl && t.status === "complete") {
         const f = await frame(id);
-        if (f && f.url === t.url) {
-          opened.set(id,session);
-          return `${bind(session, id, f)} ${short(publicUrl(f.url), 240)}`;
-        }
+        if (f && f.url === t.url) return f;
       }
       await new Promise(resolve => setTimeout(resolve, 100));
     }
@@ -295,7 +337,9 @@ export function createBrowser(api, reserved = () => false) {
       return lines.join("\n");
     }
 
-    if (cmd.op === "close" && opened.get(id) !== session)
+    const owner = opened.get(id);
+    const owned = owner?.session === session && owner.documentId === documentId && owner.url === url;
+    if (cmd.op === "close" && !owned)
       throw Error("Close only an unchanged document opened by this session.");
     const exclusive = write || kind === "debug" || kind === "tab";
     if (write) debug?.assertReady(id);
@@ -399,7 +443,7 @@ export function createBrowser(api, reserved = () => false) {
       if (write) h.needsCheck = cmd.ref ?? "page";
       // Only the opener may wake a background page for a whole-page scroll.
       // Never change visibility for existing tabs, nested controls or traces.
-      const wake = cmd.op === "scroll" && cmd.ref === undefined && opened.get(id) === session &&
+      const wake = cmd.op === "scroll" && cmd.ref === undefined && owned &&
         debug && !debug.owner(id) && await inject("scrollReady") === "hidden";
       const text = wake || kind === "debug" || cmd.trusted || cmd.op === "hover" || cmd.op === "drag" || cmd.op === "eval"
         ? await debug.run(id,tab,url,cmd,verify,inject)
@@ -443,6 +487,7 @@ export function createBrowser(api, reserved = () => false) {
   return Object.assign(run, { assertReloadable, disconnect() {
     connectionEpoch++;
     for (const id of new Set([...handles.values()].map(h=>h.id))) invalidate(id);
+    opening.clear();
     opened.clear();
     watches.clear();
   }});

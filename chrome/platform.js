@@ -24,17 +24,24 @@ function inspect(url, org) {
 // URL: a matching page may belong to the user or another session.
 const idleMs = 10 * 60_000;
 
-/** @param {chrome.tabs.Tab | undefined} tab */
-function atGrants(tab) {
-  return tab?.url === grants && !tab.pendingUrl && tab.status === "complete";
+const platformOrigin = new URL(base).origin;
+
+/** @param {string} url */
+function expected(url) {
+  if (url === "about:blank") return true;
+  if (!/^https?:\/\//.test(url) || !URL.canParse(url)) return false;
+  const origin = new URL(url).origin;
+  return origin === platformOrigin || origin === "https://auth.openai.com";
 }
 
 /** @param {typeof chrome} api */
 export function createPlatformCredits(api) {
   const tabs = api.tabs;
+  const nav = api.webNavigation;
   /** @type {{id:number, windowId:number} | undefined} */
   let target;
-  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  /** @typedef {{documentId:string, timer:ReturnType<typeof setTimeout>}} Idle */
+  /** @type {Idle | undefined} */
   let idle;
   /** @type {{org:string, result:Promise<string>} | undefined} */
   let pending;
@@ -42,14 +49,17 @@ export function createPlatformCredits(api) {
   let opening;
 
   function release() {
-    clearTimeout(idle);
+    clearTimeout(idle?.timer);
     idle = undefined;
     target = undefined;
     tabs.onActivated.removeListener(activated);
+    tabs.onHighlighted.removeListener(highlighted);
     tabs.onDetached.removeListener(touched);
     tabs.onMoved.removeListener(touched);
     tabs.onRemoved.removeListener(touched);
+    tabs.onReplaced.removeListener(replaced);
     tabs.onUpdated.removeListener(updated);
+    nav.onCommitted.removeListener(committed);
   }
   /** @param {number} id */
   function touched(id) {
@@ -58,23 +68,37 @@ export function createPlatformCredits(api) {
   }
   /** @param {chrome.tabs.OnActivatedInfo} info */
   function activated(info) { touched(info.tabId); }
+  /** @param {chrome.tabs.OnHighlightedInfo} info */
+  function highlighted(info) { info.tabIds.forEach(touched); }
+  /** @param {number} _ @param {number} old */
+  function replaced(_, old) { touched(old); }
   /** @param {number} id @param {chrome.tabs.OnUpdatedInfo} change */
   function updated(id, change) {
     if (change.pinned || change.groupId != null || change.splitViewId != null ||
-        (idle != null && (change.url || change.status === "loading"))) touched(id);
+        (change.url && (idle ? change.url !== grants : !expected(change.url)))) touched(id);
+  }
+  // Chrome can report "loading" for replaceState on the same URL. Only a
+  // different main document or a changed URL ends an idle reservation.
+  /** @param {{frameId:number,tabId:number,documentId:string}} event */
+  function committed(event) {
+    if (idle && event.frameId === 0 && event.documentId !== idle.documentId) touched(event.tabId);
   }
 
   /** @param {number} windowId */
   async function open(windowId) {
-    // Activation may arrive before create() returns the new id.
+    // Nothing web-accessible until we know which id to exclude from browse.
+    // Activation can arrive before create() resolves.
     opening = new Set();
     tabs.onActivated.addListener(activated);
+    tabs.onHighlighted.addListener(highlighted);
     tabs.onDetached.addListener(touched);
     tabs.onMoved.addListener(touched);
     tabs.onRemoved.addListener(touched);
+    tabs.onReplaced.addListener(replaced);
     tabs.onUpdated.addListener(updated);
+    nav.onCommitted.addListener(committed);
     try {
-      const {id} = await tabs.create({windowId, active:false, url:general});
+      const {id} = await tabs.create({windowId, active:false, url:"about:blank"});
       if (id == null || opening.has(id)) throw Error("Background tab no longer owned");
       target = {id, windowId};
     } finally {
@@ -83,36 +107,41 @@ export function createPlatformCredits(api) {
     }
   }
 
-  async function owned() {
+  /** @param {string} [documentId] */
+  async function owned(documentId = idle?.documentId) {
     const current = target;
+    const lease = idle;
     if (!current) return;
-    const tab = await tabs.get(current.id).catch(() => undefined);
-    if (target !== current) return;
-    if (!tab || tab.active || tab.windowId !== current.windowId || tab.pinned || tab.highlighted) {
+    const [tab, frame] = await Promise.all([
+      tabs.get(current.id).catch(() => undefined),
+      documentId ? nav.getFrame({tabId:current.id, frameId:0}).catch(() => null) : null,
+    ]);
+    if (target !== current || idle !== lease) return;
+    if (!tab || tab.active || tab.windowId !== current.windowId || tab.pinned || tab.highlighted ||
+        tab.groupId >= 0 || (tab.splitViewId ?? -1) >= 0 ||
+        (documentId && (frame?.documentId !== documentId || frame.url !== tab.url)) ||
+        (lease && (tab.url !== grants || tab.pendingUrl))) {
       release();
       return;
     }
     return tab;
   }
 
-  /** @param {ReturnType<typeof setTimeout>} [timer] */
-  async function close(timer) {
+  /** @param {Idle} [lease] */
+  async function close(lease) {
     const tab = await owned();
     // A refresh may have reclaimed the tab while tabs.get was pending.
-    if (!target || !tab || timer !== idle) return;
+    if (!target || !tab || lease !== idle) return;
     const {id} = target;
     release();
-    // Idle cleanup is stricter than cleanup during a failed sign-in.
-    const expected = (/** @type {string} */ url) => url === general || url === grants ||
-      url === "about:blank" || url.startsWith("https://auth.openai.com/");
-    const safe = timer != null ? atGrants(tab) :
-      expected(tab.url || "about:blank") && (!tab.pendingUrl || expected(tab.pendingUrl));
-    if (safe) await tabs.remove(id).catch(() => {});
+    // Idle tabs already passed the exact grants URL + document check. On
+    // failure, sign-in and permission redirects may end elsewhere on Platform.
+    if (expected(tab.url || "about:blank") && (!tab.pendingUrl || expected(tab.pendingUrl)))
+      await tabs.remove(id).catch(() => {});
   }
 
-  /** @param {string} org @param {number} deadline */
-  async function check(org, deadline) {
-    const until = Math.min(deadline, Date.now() + 14000);
+  /** @param {string} org @param {number} until */
+  async function check(org, until) {
     const win = await api.windows.getLastFocused({windowTypes:["normal"]});
     if (win.id == null || win.incognito || win.type !== "normal") throw Error("No regular Chrome window");
 
@@ -128,30 +157,36 @@ export function createPlatformCredits(api) {
         const [res] = await api.scripting.executeScript({
           target: {tabId:target.id}, world:"ISOLATED", func:inspect, args:[url,org],
         });
-        if (res?.result) return res.result;
+        if (res?.result && res.documentId) return {result:res.result, documentId:res.documentId};
       }
       throw Error("Platform not ready; check sign-in and billing access");
     }
 
     try {
-      const previous = await owned();
-      if (target && atGrants(previous)) {
-        clearTimeout(idle);
-        idle = undefined;
-        await tabs.update(target.id, {url:general});
-      } else {
-        if (target) release();
+      if (!await owned()) {
         await open(win.id);
+        const blank = await owned();
+        if (!blank || (blank.url && blank.url !== "about:blank") ||
+            (blank.pendingUrl && blank.pendingUrl !== "about:blank")) {
+          release();
+          throw Error("Background tab no longer owned");
+        }
       }
-      if (await read(general) !== "match") throw Error("Platform organization mismatch");
-      const tab = await owned();
+      if (!target) throw Error("Background tab no longer owned");
+      clearTimeout(idle?.timer);
+      idle = undefined;
+      await tabs.update(target.id, {url:general});
+      const organization = await read(general);
+      if (organization.result !== "match") throw Error("Platform organization mismatch");
+      const tab = await owned(organization.documentId);
       if (!target || tab?.url !== general || tab.pendingUrl) throw Error("Platform tab changed");
       await tabs.update(target.id, {url:grants});
       const table = await read(grants);
-      if (!atGrants(await owned())) throw Error("Platform tab changed");
-      const timer = setTimeout(() => void close(timer), idleMs);
-      idle = timer;
-      return table;
+      const final = await owned(table.documentId);
+      if (!target || final?.url !== grants || final.pendingUrl) throw Error("Platform tab changed");
+      const lease = {documentId:table.documentId, timer:setTimeout(() => void close(lease), idleMs)};
+      idle = lease;
+      return table.result;
     } catch (error) {
       await close();
       throw error;
@@ -159,10 +194,19 @@ export function createPlatformCredits(api) {
   }
 
   /** @param {string} org @param {number} deadline */
-  return async function platformCredits(org, deadline) {
+  async function request(org, deadline) {
     if (typeof org !== "string" || !/^org-[\w-]{1,128}$/.test(org)) throw Error("Invalid organization");
-    if (pending && pending.org !== org) throw Error("Platform check in progress");
-    pending ??= {org, result:check(org, deadline).finally(() => { pending = undefined; })};
+    const until = Math.min(deadline, Date.now() + 14000);
+    // Share same-org reads; never run two navigations on this tab at once.
+    while (pending && pending.org !== org) await pending.result.catch(() => {});
+    if (until <= Date.now()) throw Error("Platform check timed out");
+    pending ??= {org, result:check(org, until).finally(() => { pending = undefined; })};
     return pending.result;
+  }
+
+  return {
+    check:request,
+    owns: (/** @type {number} */ id) => target?.id === id,
+    closeIdle: async () => { if (idle) await close(idle); },
   };
 }

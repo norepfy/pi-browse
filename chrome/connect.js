@@ -1,10 +1,9 @@
-import { createPlatformCredits } from "./platform.js";
-
 const host = "dev.pi_browse";
 const alarm = "pi-browse-reconnect";
 
-/** @param {((cmd: import("./protocol.js").Command) => Promise<string>) & {disconnect?:()=>void, assertReloadable?:()=>void}} handle */
-export function connect(handle) {
+/** @param {((cmd: import("./protocol.js").Command) => Promise<string>) & {disconnect?:()=>void, assertReloadable?:()=>void}} handle
+ * @param {ReturnType<typeof import("./platform.js").createPlatformCredits>} credits */
+export function connect(handle, credits) {
   /** @type {chrome.runtime.Port | undefined} */
   let current;
   /** @type {ReturnType<typeof setTimeout> | undefined} */
@@ -12,7 +11,6 @@ export function connect(handle) {
   let delay = 250;
   let active = 0;
   let reloading = false;
-  const platformCredits = createPlatformCredits(chrome);
 
   function reconnect() {
     if (current) handle.disconnect?.();
@@ -64,13 +62,17 @@ export function connect(handle) {
           // No await between the idle check and closing admission. Chrome
           // can destroy this port before the acknowledgement is delivered.
           reloading = true;
-          try { chrome.runtime.reload(); }
-          catch (error) { reloading = false; throw error; }
+          try {
+            await credits.closeIdle();
+            if (port !== current) throw Error("Chrome disconnected during reload.");
+            handle.assertReloadable();
+            chrome.runtime.reload();
+          } catch (error) { reloading = false; throw error; }
           port.postMessage({ id, value: "Reload requested" });
           return;
         }
         const value = payload?.op === "platformCredits" && payload.session === "pi-codex-plan"
-          ? await platformCredits(payload.org, deadline)
+          ? await credits.check(payload.org, deadline)
           : await handle(payload);
         if (port !== current) return;
         if (value === undefined) throw Error("Chrome handler must return a JSON value");

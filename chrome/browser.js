@@ -86,8 +86,8 @@ function changes(before, after) {
   ].join("\n");
 }
 
-/** @param {typeof chrome} api @returns {((cmd: Command) => Promise<string>) & {disconnect:()=>void, assertReloadable:()=>void}} */
-export function createBrowser(api) {
+/** @param {typeof chrome} api @param {(id:number)=>boolean} [reserved] @returns {((cmd: Command) => Promise<string>) & {disconnect:()=>void, assertReloadable:()=>void}} */
+export function createBrowser(api, reserved = () => false) {
   // No active/current tab and no persistent target IDs across worker restarts.
   /** @type {Map<string, Handle>} */
   const handles = new Map();
@@ -196,9 +196,13 @@ export function createBrowser(api) {
     return key;
   }
 
+  async function visibleTabs() {
+    return (await api.tabs.query({})).filter(t => t.id == null || !reserved(t.id));
+  }
+
   /** @param {Command} cmd */
   async function list({ session, match, offset = 0, limit = 20 }) {
-    const all = (await api.tabs.query({})).filter(t => web(t.url) && matches(t.title + " " + t.url, match));
+    const all = (await visibleTabs()).filter(t => web(t.url) && matches(t.title + " " + t.url, match));
     const items = all.slice(offset, offset + Math.min(limit, 100));
     const lines = await Promise.all(items.map(async t => {
       const f = t.id == null ? null : await frame(t.id);
@@ -241,7 +245,7 @@ export function createBrowser(api) {
     // this way: the returned document handle is required even for activation.
     if (cmd.op === "see" && web(tab)) {
       const wanted = new URL(tab);
-      const candidates = (await api.tabs.query({})).filter(t => {
+      const candidates = (await visibleTabs()).filter(t => {
         if (!t.url || !web(t.url)) return false;
         const url = new URL(t.url);
         if (!wanted.hash) url.hash = "";
@@ -269,7 +273,7 @@ export function createBrowser(api) {
     };
     const verify = async () => {
       const [f, live] = await Promise.all([frame(id), api.tabs.get(id).catch(() => null)]);
-      if (!f || f.documentId !== documentId || f.url !== url || h !== handles.get(tab) ||
+      if (reserved(id) || !f || f.documentId !== documentId || f.url !== url || h !== handles.get(tab) ||
           live?.url !== url || live.pendingUrl) throw new Error(stale);
       if (write && pause()) throw Error(pause());
     };

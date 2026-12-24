@@ -1,7 +1,7 @@
 {
   "name": "@norepfy/pi-browse",
   "private": true,
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "Work in existing signed-in Chrome tabs from Pi",
   "type": "module",
   "license": "SEE LICENSE IN LICENSE",

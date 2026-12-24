@@ -71,7 +71,7 @@ export function connect(handle, credits) {
           port.postMessage({ id, value: "Reload requested" });
           return;
         }
-        const value = payload?.op === "platformCredits" && payload.session === "pi-codex-plan"
+        const value = payload?.op === "platformCredits" && payload.session === "pi-codex"
           ? await credits.check(payload.org, deadline)
           : await handle(payload);
         if (port !== current) return;

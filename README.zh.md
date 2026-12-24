@@ -22,7 +22,7 @@
 pi install git:github.com/norepfy/pi-browse
 ```
 
-**2. 在 Pi 中执行 `/reload`，再执行 `/pi-browse-setup`。**
+**2. 在 Pi 中执行 `/reload`，再执行 `/setup-browse`。**
 
 命令会准备安装文件并显示 Chrome 扩展目录。如果提示「Chrome 已连接」，就不需要继续了。
 
@@ -30,7 +30,7 @@ pi install git:github.com/norepfy/pi-browse
 
 打开右上角的「开发者模式」，点击「加载已解压的扩展程序」，选择上一步给出的目录（Linux/macOS 默认是 `~/.local/share/pi-browse/chrome/`，Windows 默认是 `%LOCALAPPDATA%\pi-browse\chrome\`，不是项目目录）。
 
-**4. 回到 Pi，查看底部状态栏。** 连接时显示「💡 Chrome」，断开时显示「🔌 Chrome」，重连后自动更新。若一直未连接，运行 `/pi-browse-setup` 查看原因。
+**4. 回到 Pi，查看底部状态栏。** 连接时显示「💡 Chrome」，断开时显示「🔌 Chrome」，重连后自动更新。若一直未连接，运行 `/setup-browse` 查看原因。
 
 ## 使用提示
 

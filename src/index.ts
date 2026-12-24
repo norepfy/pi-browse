@@ -274,7 +274,7 @@ export default function browse(pi: ExtensionAPI) {
     stop = undefined;
   });
 
-  pi.registerCommand("pi-browse-setup", {
+  pi.registerCommand("setup-browse", {
     description: "配置 pi-browse 或检查 Chrome 连接",
     async handler(_args, ctx) {
       try {

@@ -22,7 +22,7 @@ Requires Linux, macOS, or Windows, Node.js 22.19+, Chrome 120+, and Pi.
 pi install git:github.com/norepfy/pi-browse
 ```
 
-**2. Run `/reload` in Pi, then run `/pi-browse-setup`.**
+**2. Run `/reload` in Pi, then run `/setup-browse`.**
 
 This prepares the native files and prints the Chrome extension directory. If it reports "Chrome 已连接" (Chrome connected), you're already done.
 
@@ -30,7 +30,7 @@ This prepares the native files and prints the Chrome extension directory. If it 
 
 Enable **Developer mode** (top right), click **Load unpacked**, and select the directory printed in step 2 (default: `~/.local/share/pi-browse/chrome/` on Linux/macOS, or `%LOCALAPPDATA%\pi-browse\chrome\` on Windows—not the project directory).
 
-**4. Return to Pi and check the footer.** It shows `💡 Chrome` when connected and `🔌 Chrome` when disconnected, updating automatically on reconnect. If it stays disconnected, run `/pi-browse-setup` to diagnose.
+**4. Return to Pi and check the footer.** It shows `💡 Chrome` when connected and `🔌 Chrome` when disconnected, updating automatically on reconnect. If it stays disconnected, run `/setup-browse` to diagnose.
 
 ## Usage tips
 

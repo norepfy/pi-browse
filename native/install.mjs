@@ -249,5 +249,5 @@ Native Messaging ready: ${isWindows ? `${manifest} (HKCU\\${regKey})` : manifest
 Open chrome://extensions and keep Developer mode on.
 Click Load unpacked and select the folder below, or enable Pi Browse if already installed:
 ${extension}
-After loading, run /pi-browse-setup in Pi to check the connection.
+After loading, run /setup-browse in Pi to check the connection.
 If still disconnected, check extension errors and that chrome://version → Profile Path is under ${profile}.`);

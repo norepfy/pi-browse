@@ -18,7 +18,9 @@
     "chrome",
     "native",
     "LICENSE",
-    "README.md"
+    "README.md",
+    "assets",
+    "README.zh.md"
   ],
   "pi": {
     "extensions": [

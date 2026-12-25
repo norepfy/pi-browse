@@ -1,10 +1,16 @@
-# pi-browse
+<p align="center">
+  <a href="https://github.com/norepfy/pi-buff"><img src="assets/pi-browse.svg" width="96" height="96" alt="pi-browse"></a>
+</p>
 
-[简体中文](README.zh.md)
+<h1 align="center">pi-browse</h1>
 
-Let [Pi](https://pi.dev/) work directly in your signed-in Chrome browser. It can continue filling a form you already have open or open new tabs in the background to look things up. Closing Pi does not close your browser tabs.
+<p align="center">
+  <a href="README.zh.md">简体中文</a> · <a href="https://github.com/norepfy/pi-buff">pi-buff</a>
+</p>
 
-Just tell Pi what you want to do, for example:
+Let [Pi](https://pi.dev/) work directly inside your signed-in Chrome—continue open forms or open background tabs, without closing your browser when Pi exits.
+
+Ask in plain language:
 
 - "Summarize the SQLite article currently open in Chrome."
 - "Find expense report #184, change the department to Operations, leave every other field alone, and don't submit yet."
@@ -14,49 +20,50 @@ Just tell Pi what you want to do, for example:
 
 Requires Linux, macOS, or Windows, Node.js 22.19+, Chrome 120+, and Pi.
 
-> **Read before installing:** Once enabled, other processes running as the same OS user can read and write ordinary tabs in this Chrome profile without per-action prompts. Page contents and form values may be sent to your model provider and stored in the session. Use only in trusted environments.
+> **Before installing:** Once enabled, other processes running as the same OS user can read and write ordinary tabs in this Chrome profile without per-action prompts. Page contents and form values may be sent to your model provider and stored in the session. Use only in trusted environments.
 
-**1. Install the Pi extension in your terminal.**
+1. Install the Pi extension:
 
-```sh
-pi install git:github.com/norepfy/pi-browse
-```
+   ```sh
+   pi install git:github.com/norepfy/pi-browse
+   ```
 
-**2. Run `/reload` in Pi, then run `/setup-browse`.**
+2. Run `/reload` in Pi, then `/setup-browse`. It prepares native files and prints the Chrome extension directory. If it reports "Chrome 已连接" (Chrome connected), you are done.
 
-This prepares the native files and prints the Chrome extension directory. If it reports "Chrome 已连接" (Chrome connected), you're already done.
+3. Open `chrome://extensions`, enable **Developer mode** (top right), click **Load unpacked**, and select the directory from step 2 (default: `~/.local/share/pi-browse/chrome/` on Linux/macOS, `%LOCALAPPDATA%\pi-browse\chrome\` on Windows—not the project directory).
 
-**3. Open `chrome://extensions` in Chrome.**
+4. Check the Pi footer: `💡 Chrome` means connected, `🔌 Chrome` means disconnected (updates automatically on reconnect). If it stays disconnected, run `/setup-browse` to diagnose.
 
-Enable **Developer mode** (top right), click **Load unpacked**, and select the directory printed in step 2 (default: `~/.local/share/pi-browse/chrome/` on Linux/macOS, or `%LOCALAPPDATA%\pi-browse\chrome\` on Windows—not the project directory).
+## Good to know
 
-**4. Return to Pi and check the footer.** It shows `💡 Chrome` when connected and `🔌 Chrome` when disconnected, updating automatically on reconnect. If it stays disconnected, run `/setup-browse` to diagnose.
+- Keep Developer mode enabled and turn on Pi Browse in **only one** Chrome profile. Chrome may show a debugging banner during screenshots or inspection.
+- Put files to upload in `~/.local/share/pi-browse/uploads/` (`%LOCALAPPDATA%\pi-browse\uploads\` on Windows) and give Pi the filename. Regular files only, up to 700 KiB (no symlinks).
+- No receipt after submit? Inspect the page first instead of clicking again. Handle CAPTCHAs and rate limits manually.
 
-## Usage tips
+<details>
+<summary>Update & uninstall</summary>
 
-- Keep Developer mode enabled and turn on Pi Browse in **only one** Chrome profile. Chrome may display a debugging banner while taking screenshots or inspecting a page.
-- Before uploading a file, place it in `~/.local/share/pi-browse/uploads/` (`%LOCALAPPDATA%\pi-browse\uploads\` on Windows) and give Pi the filename. Only regular files up to 700 KiB are supported (no symlinks).
-- If you click submit and see no receipt, inspect the page first—do not submit again. Stop and handle CAPTCHAs or rate limits manually.
+Find the `pi-browse` install directory with `pi list` and run the `node` commands below from there.
 
-## Update & uninstall
+**Update:** Run `pi update git:github.com/norepfy/pi-browse`, then `/reload` or restart Pi. An interactive session syncs the installed extension automatically on its first Chrome connection (skips reload if versions match; retries later if busy). Older projects do not downgrade a newer version.
 
-Find the `pi-browse` install directory with `pi list`. Run the `node` commands below from that directory.
+If an update is unconfirmed, inspect versions with `node native/install.mjs --status`. After verifying permissions and active browser tasks, run `node native/install.mjs` and `node native/install.mjs --reload` manually.
 
-**Update:** Run `pi update git:github.com/norepfy/pi-browse`, then run `/reload` or restart Pi. An interactive session automatically syncs the installed extension on its first Chrome connection (it skips reloading if versions match and retries later if the browser is busy). Older projects do not downgrade a newer version.
-
-If the update is reported as unconfirmed, check versions with `node native/install.mjs --status`. After verifying permissions and active browser tasks, you can run `node native/install.mjs` and `node native/install.mjs --reload` manually.
-
-**Uninstall:** First remove Pi Browse in `chrome://extensions`, then run:
+**Uninstall:** Remove Pi Browse in `chrome://extensions` first, then run:
 
 ```sh
 node native/install.mjs --uninstall
 pi remove git:github.com/norepfy/pi-browse
 ```
 
-Uninstalling keeps files in `uploads/`.
+Files in `uploads/` are kept.
 
-## Custom Chrome data directory
+</details>
 
-On Windows, the Chrome native-messaging registry entry is shared across all profiles for the same OS user. Fresh installs only support the default directory; use a separate Windows user for isolation. The installer will not overwrite an entry pointing elsewhere.
+<details>
+<summary>Custom Chrome data directory</summary>
 
-On Linux/macOS, to use a non-default Chrome data directory, set the same `PI_BROWSE_USER_DATA_DIR` (pointing to Chrome's `--user-data-dir`, not the `Default` subfolder) when installing and running Pi. To change the default `~/.local/share/pi-browse`, also set `PI_BROWSE_DIR` to an absolute path alongside `PI_BROWSE_USER_DATA_DIR`.
+- **Windows:** The Chrome native-messaging registry entry is shared across all profiles for the same OS user. Fresh installs support only the default directory; use a separate Windows user for isolation. The installer will not overwrite an entry pointing elsewhere.
+- **Linux/macOS:** Set the same `PI_BROWSE_USER_DATA_DIR` (pointing to Chrome's `--user-data-dir`, not the `Default` subfolder) when installing and running Pi. To move `~/.local/share/pi-browse`, also set `PI_BROWSE_DIR` to an absolute path alongside `PI_BROWSE_USER_DATA_DIR`.
+
+</details>

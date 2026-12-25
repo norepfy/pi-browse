@@ -1,6 +1,5 @@
 {
-  "name": "@norepfy/pi-browse",
-  "private": true,
+  "name": "pi-buff-browse",
   "version": "0.2.6",
   "description": "Work in existing signed-in Chrome tabs from Pi",
   "type": "module",
@@ -23,6 +22,7 @@
     "README.zh.md"
   ],
   "pi": {
+    "image": "https://raw.githubusercontent.com/norepfy/pi-buff/cf74a90a539a19be178462eb4ffbb2b61cd3116f/assets/pi-browse.png",
     "extensions": [
       "./src/index.ts"
     ]

@@ -25,8 +25,10 @@ Requires Linux, macOS, or Windows, Node.js 22.19+, Chrome 120+, and Pi.
 1. Install the Pi extension:
 
    ```sh
-   pi install git:github.com/norepfy/pi-browse
+   pi install npm:pi-buff-browse
    ```
+
+   Or from Git: `pi install git:github.com/norepfy/pi-browse`. Use one source (`pibuff` uses Git); before switching, run `pi remove <old-source>` in its original scope.
 
 2. Run `/reload` in Pi, then `/setup-browse`. It prepares native files and prints the Chrome extension directory. If it reports "Chrome 已连接" (Chrome connected), you are done.
 
@@ -45,7 +47,7 @@ Requires Linux, macOS, or Windows, Node.js 22.19+, Chrome 120+, and Pi.
 
 Find the `pi-browse` install directory with `pi list` and run the `node` commands below from there.
 
-**Update:** Run `pi update git:github.com/norepfy/pi-browse`, then `/reload` or restart Pi. An interactive session syncs the installed extension automatically on its first Chrome connection (skips reload if versions match; retries later if busy). Older projects do not downgrade a newer version.
+**Update:** Run `pi update npm:pi-buff-browse` (or `pi update git:github.com/norepfy/pi-browse` for Git), then `/reload` or restart Pi. An interactive session syncs the installed extension automatically on its first Chrome connection (skips reload if versions match; retries later if busy). Older projects do not downgrade a newer version.
 
 If an update is unconfirmed, inspect versions with `node native/install.mjs --status`. After verifying permissions and active browser tasks, run `node native/install.mjs` and `node native/install.mjs --reload` manually.
 
@@ -53,10 +55,10 @@ If an update is unconfirmed, inspect versions with `node native/install.mjs --st
 
 ```sh
 node native/install.mjs --uninstall
-pi remove git:github.com/norepfy/pi-browse
+pi remove npm:pi-buff-browse
 ```
 
-Files in `uploads/` are kept.
+For Git installs, replace the second line with `pi remove git:github.com/norepfy/pi-browse`. Files in `uploads/` are kept.
 
 </details>
 

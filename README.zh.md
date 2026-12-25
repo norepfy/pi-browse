@@ -25,8 +25,10 @@
 1. 安装 Pi 扩展：
 
    ```sh
-   pi install git:github.com/norepfy/pi-browse
+   pi install npm:pi-buff-browse
    ```
+
+   或使用 Git：`pi install git:github.com/norepfy/pi-browse`。请只选一种来源（`pibuff` 使用 Git）；切换前先在原安装范围执行 `pi remove <旧来源>`。
 
 2. 在 Pi 中执行 `/reload`，再执行 `/setup-browse`。命令会准备安装文件并输出 Chrome 扩展目录。如果提示「Chrome 已连接」，就不需要继续了。
 
@@ -45,7 +47,7 @@
 
 用 `pi list` 找到 `pi-browse` 安装目录，下面的 `node` 命令都在该目录执行。
 
-**更新：** 运行 `pi update git:github.com/norepfy/pi-browse`，然后在 Pi 中执行 `/reload` 或重启 Pi。交互会话首次连接 Chrome 时会自动同步已安装的扩展（版本一致不重载，浏览器正忙则稍后重试）。旧项目不会自动降级新版。
+**更新：** 运行 `pi update npm:pi-buff-browse`（Git 安装用 `pi update git:github.com/norepfy/pi-browse`），然后在 Pi 中执行 `/reload` 或重启 Pi。交互会话首次连接 Chrome 时会自动同步已安装的扩展（版本一致不重载，浏览器正忙则稍后重试）。旧项目不会自动降级新版。
 
 若提示更新未确认，用 `node native/install.mjs --status` 检查版本。确认权限和浏览器任务状态后，可手动执行 `node native/install.mjs` 和 `node native/install.mjs --reload`。
 
@@ -53,10 +55,10 @@
 
 ```sh
 node native/install.mjs --uninstall
-pi remove git:github.com/norepfy/pi-browse
+pi remove npm:pi-buff-browse
 ```
 
-`uploads/` 里的文件会被保留。
+Git 安装请将第二行改为 `pi remove git:github.com/norepfy/pi-browse`。`uploads/` 里的文件会被保留。
 
 </details>
 

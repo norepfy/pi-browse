@@ -1,6 +1,6 @@
 {
   "name": "pi-buff-browse",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "description": "Work in existing signed-in Chrome tabs from Pi",
   "type": "module",
   "license": "SEE LICENSE IN LICENSE",

@@ -86,10 +86,7 @@ function lockSync() {
     if (stat) {
       if (!stat.isDirectory()) throw Error("Unsafe sync.lock");
       const entries = readdirSync(lock);
-      if (!entries.length) {
-        // Older installers used an empty directory for the whole sync.
-        if (Date.now() - stat.mtimeMs < 60_000) process.exit(75);
-      } else {
+      if (entries.length) {
         const owner = entries[0];
         const pid = /^(\d+)-[a-f0-9-]{36}$/.exec(owner);
         if (entries.length !== 1 || !pid) throw Error("Unknown sync.lock owner");
@@ -114,7 +111,11 @@ function lockSync() {
   process.on("SIGTERM", () => process.exit(1));
   process.on("exit", () => {
     rmSync(join(lock,token));
-    rmdirSync(lock);
+    try { rmdirSync(lock); }
+    catch (error) {
+      // A successor may already have removed the empty directory or taken ownership.
+      if (!(error instanceof Error && "code" in error && ["ENOENT","ENOTEMPTY","EEXIST"].includes(String(error.code)))) throw error;
+    }
   });
 }
 if (mode === "--sync") lockSync();

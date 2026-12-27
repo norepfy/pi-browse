@@ -66,6 +66,22 @@ export function journal() {
     if (item.phase === "running") throw Error(kind + " in progress.");
     throw Error(kind + " outcome uncertain. Reconcile with a complete unfiltered see on this tab. Do not replay.");
   }
+  // A click and its automatic readback share the same recovery gate, whether
+  // dispatched alone or at the end of a batch. Keep an acknowledged click
+  // in progress history even if observe() loses the follow-up reply.
+  function dispatch(item: Progress, cmd: Command, send: (cmd: Command) => Promise<unknown>) {
+    return observe(cmd, async next => {
+      try {
+        const reply = await send(next);
+        if (typeof reply !== "string") throw new MissingReply(Error("Invalid Chrome reply"));
+        return reply;
+      } catch (error) {
+        if (!(error instanceof MissingReply)) throw error;
+        item.phase = "uncertain";
+        throw Error(error.message + ". Action outcome uncertain. Inspect with a complete unfiltered see; do not replay.");
+      }
+    });
+  }
   return {
     check,
     // Bind the read before sending it. A stale or overlapping see must never
@@ -99,17 +115,7 @@ export function journal() {
       const item: Progress = {scope,entries:[],phase:"running"};
       pending.set(scope,item);
       try {
-        return await observe(cmd, async next => {
-          try {
-            const reply = await send(next);
-            if (typeof reply !== "string") throw new MissingReply(Error("Invalid Chrome reply"));
-            return reply;
-          } catch (error) {
-            if (!(error instanceof MissingReply)) throw error;
-            item.phase = "uncertain";
-            throw Error(error.message + ". Action outcome uncertain. Inspect with a complete unfiltered see; do not replay.");
-          }
-        });
+        return await dispatch(item,cmd,send);
       } finally {
         if (item.phase === "running") finish(item);
       }
@@ -123,7 +129,7 @@ export function journal() {
       check(scope);
       const item: Progress = {scope,entries:[],phase:"running"};
       try {
-        const report = await batch(commands, send, entries => {
+        const report = await batch(commands, cmd => dispatch(item,cmd,send), entries => {
           // Preflight succeeded. Reserve space before sending anything.
           if (history.size >= 32 && !history.has(key)) {
             const evict = [...history].find(([,p]) => p.phase === "done");
@@ -135,7 +141,7 @@ export function journal() {
           history.set(key,item);
           pending.set(scope,item);
         });
-        if (!report.includes("\nSTOP:")) finish(item);
+        if (item.phase === "running" && !report.includes("\nSTOP:")) finish(item);
         return report;
       } finally {
         if (item.phase === "running") item.phase = "uncertain";
@@ -326,7 +332,7 @@ export default function browse(pi: ExtensionAPI) {
       if (op === "batch") {
         if (!args.tab || !steps?.length) throw Error("batch requires tab and steps.");
         journals.set(session,actions);
-        const text = await actions.run(args.tab, steps.map(step=>({...step,session,tab:args.tab})),send,scope);
+        const text = await actions.run(args.tab, steps.map(step=>({...step,session,tab:args.tab})),transport,scope);
         return {content:[{type:"text",text}],details:undefined};
       }
       if (steps) throw Error("steps only valid for batch.");

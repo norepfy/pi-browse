@@ -286,7 +286,7 @@ export default function browse(pi: ExtensionAPI) {
         const result = await syncExtension();
         if (controller.signal.aborted) return;
         synced = result !== "busy";
-        if (result === "failed") ctx.ui.notify("Pi Browse 自动更新未确认。请在安装目录运行 node native/install.mjs --status 检查版本。", "warning");
+        if (result === "failed") ctx.ui.notify("Could not verify the Pi Browse update. Run node native/install.mjs --status in the installation directory to check the version.", "warning");
       }
       timer = setTimeout(refresh, 3000).unref();
     }
@@ -299,11 +299,11 @@ export default function browse(pi: ExtensionAPI) {
   });
 
   pi.registerCommand("setup-browse", {
-    description: "配置 pi-browse 或检查 Chrome 连接",
+    description: "Set up Pi Browse or check the Chrome connection",
     async handler(_args, ctx) {
       try {
         const version = await chromeVersion(ctx.signal, true);
-        ctx.ui.notify(`Chrome 已连接（Pi Browse ${version}）`, "info");
+        ctx.ui.notify(`Chrome connected (Pi Browse ${version})`, "info");
       } catch (error) {
         ctx.ui.notify(error instanceof Error ? error.message : String(error),
           error instanceof SetupRequired ? "info" : "error");

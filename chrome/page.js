@@ -12,6 +12,7 @@ export async function page(cmd) {
    * @typedef {{key:string, root:Document|ShadowRoot, owner:HTMLFormElement|null, draft:string|boolean|undefined, ref:string, region:Element|null, regionKey:string, published:boolean, overlay?:WeakRef<HTMLElement>, opening?:boolean, takeChange?:()=>HTMLDetailsElement|undefined, reveal?:{node:WeakRef<HTMLInputElement>,until:number}, recheck?:boolean, trustedEdit?:{seen:boolean,signal:AbortSignal}, partial?:{line:string, end:number}, fields:Control[]}} Entry
    * @typedef {{session:string,ref:string,nav:WeakRef<HTMLElement>,table:WeakRef<HTMLTableElement>,rows:WeakSet<Element>,number:string,next:string}} Pager
    * @typedef {{next:number, selections?:WeakMap<HTMLSelectElement,HTMLOptionElement|null>, views:Map<string, WeakMap<Element, Entry>>, pager?:Pager, upload?:{ticket:string,node:WeakRef<HTMLInputElement>,session:string,ref:string,changes:number,signal:AbortSignal}, click?:{session:string,ref:string,count:number,controller:AbortController}}} State */
+  class PageError extends Error {}
   try {
     const { op, ref, session, value, match = "", offset = 0, limit = 4000 } = cmd;
     const samePage = () => cmd.expectedUrl === undefined || location.href === cmd.expectedUrl;
@@ -380,7 +381,7 @@ export async function page(cmd) {
       for (; hit; hit = composedParent(hit)) {
         if (is(hit,"dialog") && stack.includes(hit)) return hit;
       }
-      throw Error("Cannot identify top modal. Inspect the page before acting.");
+      throw new PageError("Cannot identify the top modal.");
     }
     /** @param {Element} el */
     function inScope(el) {
@@ -420,7 +421,8 @@ export async function page(cmd) {
     // Check again between events: site handlers can change both synchronously.
     function scanGuards() {
       modals.clear();
-      const denied = /^(?:403 forbidden|429 too many requests|access denied|too many requests|verify (?:that )?you(?:'re| are) (?:a )?human|访问被拒绝|请求过于频繁|请完成人机验证|请完成安全验证)(?:[.!。！:：\s]|$)/i;
+      // A heading may describe an error. Require a standalone status, not a topic prefix.
+      const denied = /^(?:403 forbidden|429 too many requests|access denied|too many requests|verify (?:that )?you(?:'re| are) (?:a )?human|访问被拒绝|请求过于频繁|请完成人机验证|请完成安全验证)[.!。！]?$/i;
       /** @param {Document|ShadowRoot} root @returns {boolean} */
       function blocked(root) {
         for (const node of root.querySelectorAll("*")) {
@@ -452,7 +454,7 @@ export async function page(cmd) {
         }
         return false;
       }
-      return denied.test(clean(document.title)) || blocked(document);
+      return blocked(document);
     }
     const halt = "STOP: possible access restriction or verification. Leave the page intact; ask the user to check it. Do not retry.";
     const confirm = cmd.phase === "confirm";
@@ -654,10 +656,10 @@ export async function page(cmd) {
       if (anchor) {
         const prior = nodes.get(anchor);
         if (anchor.matches("input,select,textarea,[contenteditable]") && !observed(anchor))
-          throw Error("Field changed.");
+          throw new PageError("Field changed.");
         const box = region(anchor);
         if (!prior?.published || !connected(anchor) || !visible(anchor) || !sameRegion(anchor,prior))
-          throw Error("Target region changed.");
+          throw new PageError("Target region changed.");
         // Read the addressed record or disclosure, never adjacent rows or a
         // whole parent form. Outside a record, only surface form feedback.
         if (html(box) && inScope(box) && (is(box,"details") || box.id || box.hasAttribute("data-key") || box.hasAttribute("data-id"))) {
@@ -734,7 +736,7 @@ export async function page(cmd) {
         const el = candidates.get(index);
         if (el && pos + line.length > offset) {
           const entry = nodes.get(el);
-          if (!entry) throw Error("Control disappeared");
+          if (!entry) throw new PageError("Control disappeared.");
           const prefix = entry.partial?.line === line ? entry.partial.end : 0;
           const end = sliceEnd - pos;
           if (offset <= pos + prefix && end > prefix) {
@@ -1005,7 +1007,7 @@ export async function page(cmd) {
     if (cmd.trusted || op === "hover" || op === "drag") {
       /** @param {HTMLElement} node */
       function point(node) {
-        if (!connected(node) || !inScope(node) || !observed(node) || disabled(node)) throw Error("Stale target.");
+        if (!connected(node) || !inScope(node) || !observed(node) || disabled(node)) throw new PageError("Stale target.");
         const r = node.getBoundingClientRect();
         let x = r.left+r.width/2, y = r.top+r.height/2;
         for (;;) {
@@ -1014,12 +1016,13 @@ export async function page(cmd) {
           if (!hit || !node.contains(hit)) return undefined;
           if (hit !== node && hit.closest(controls) !== node && !(html(node) && pointerWidget(node))) return undefined;
           if ("host" in root) {
-            if (!html(root.host)) throw Error();
+            if (!html(root.host)) throw new PageError("Unsupported shadow host.");
             node = root.host;
           } else if (root === document) return {x,y};
           else {
             const frame = root.defaultView?.frameElement;
-            if (!html(frame) || getComputedStyle(frame).transform !== "none") throw Error();
+            if (!html(frame)) throw new PageError("Frame unavailable.");
+            if (getComputedStyle(frame).transform !== "none") throw new PageError("Cannot target a transformed frame.");
             const box = frame.getBoundingClientRect();
             x += box.left + frame.clientLeft;
             y += box.top + frame.clientTop;
@@ -1217,7 +1220,9 @@ export async function page(cmd) {
     const result = afterInput("Field value verified.");
     if (evidence && !covered && !result.text.includes("\nSTOP:")) result.text += evidence();
     return result;
-  } catch {
-    return { error: "Page operation failed; check state with see before retrying." };
+  } catch (error) {
+    // Browser exceptions can include private page data.
+    const reason = error instanceof PageError ? error.message : "No result for " + cmd.op + ".";
+    return { error: reason + " Check with see before retrying." };
   }
 }

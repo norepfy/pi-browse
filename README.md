@@ -42,6 +42,12 @@ Requires Linux, macOS, or Windows, Node.js 22.19+, Chrome 120+, and Pi.
 - Put files to upload in `~/.local/share/pi-browse/uploads/` (`%LOCALAPPDATA%\pi-browse\uploads\` on Windows) and give Pi the filename. Regular files only, up to 700 KiB (no symlinks).
 - No receipt after submit? Inspect the page first instead of clicking again. Handle CAPTCHAs and rate limits manually.
 
+## Optional Platform grants reader
+
+Browsing works without Codex. For automatic API balance checks, enable [pi-codex](https://github.com/norepfy/pi-codex) in the same Pi session and opt in with `/codex credits` → `Connect Chrome`. Browse uses a private inactive tab, verifies the selected organization before opening billing, and reads only the rendered grants table. It never switches organizations or requests login. It reuses the tab for up to ten idle minutes and relinquishes it if you take it over.
+
+**Extension contract:** On `pi.events` channel `openai:platform-grants:v1`, the entire payload is an `offer` callback. Providers synchronously call `offer(read)` without doing any work. After dispatch, the caller may invoke exactly one uniquely offered, session-bound reader once: `read(expectedOrg, signal: AbortSignal) → Promise<{org: string, table: string}>`. The organization and table travel only on that call, never on the bus. No account, credentials, URL, script or tab handle is needed. Readers can reject with an error whose `code` is `offline`, `profiles`, `sign-in` or `organization`; callers should not display raw errors. This is not a model tool or a security boundary between installed extensions.
+
 <details>
 <summary>Update & uninstall</summary>
 

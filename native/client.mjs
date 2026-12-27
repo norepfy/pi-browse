@@ -79,7 +79,7 @@ async function findHost(signal) {
       }
       if (host) {
         socket.destroy();
-        throw Error("Multiple pi-browse profiles connected; enable the extension in just one");
+        throw Object.assign(Error("Multiple pi-browse profiles connected; enable the extension in just one"), {code:"profiles"});
       }
       host = socket;
     }
@@ -110,7 +110,7 @@ export async function request(payload, signal, prepare = true) {
     stop.throwIfAborted();
     if (!socket) {
       if (!prepare || (process.env.PI_BROWSE_DIR && !process.env.PI_BROWSE_USER_DATA_DIR))
-        throw Error("Chrome not connected; check the configured Chrome user data directory and enable Pi Browse.");
+        throw Object.assign(Error("Chrome not connected; check the configured Chrome user data directory and enable Pi Browse."), {code:"offline"});
       // Prepare the user-level host registration once the tool is first used.
       // No browser UI can be automated here; report the exact remaining step.
       const prepared = spawnSync(process.execPath, [installer, "--prepare"], { encoding: "utf8", timeout: 15_000 });
@@ -126,7 +126,9 @@ export async function request(payload, signal, prepare = true) {
       if (isObject(reply)) {
         if (typeof reply.error === "string") {
           awaitingReply = false;
-          throw Error(reply.error);
+          const error = Error(reply.error);
+          if (typeof reply.code === "string") Object.assign(error, {code:reply.code});
+          throw error;
         }
         if (Object.hasOwn(reply, "value")) return reply.value;
       }

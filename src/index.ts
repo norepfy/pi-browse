@@ -236,9 +236,30 @@ export default function browse(pi: ExtensionAPI) {
   let stop: (() => void) | undefined;
   pi.on("session_start", (_event, ctx) => {
     stop?.();
-    if (ctx.mode !== "tui") return;
     const controller = new AbortController();
+    // Discovery is inert. The chosen reader is single-use and dies with this session.
+    const unsubscribe = pi.events.on("openai:platform-grants:v1", offer => {
+      if (typeof offer !== "function" || controller.signal.aborted) return;
+      let used = false;
+      offer(async (org: string, signal: AbortSignal) => {
+        if (used || typeof org !== "string" || !/^org-[\w-]{1,128}$/.test(org)) throw Error("Invalid grants request");
+        used = true;
+        const active = AbortSignal.any([controller.signal, signal]);
+        const result = await request({op:"platformCredits", org}, active, false);
+        active.throwIfAborted();
+        if (!result || typeof result !== "object" || !("org" in result) || result.org !== org ||
+            !("table" in result) || typeof result.table !== "string") throw Error("Invalid grants reply");
+        return {org, table:result.table};
+      });
+    });
     let timer: NodeJS.Timeout | undefined;
+    stop = () => {
+      unsubscribe();
+      controller.abort();
+      clearTimeout(timer);
+      if (ctx.mode === "tui") ctx.ui.setStatus("pi-browse", undefined);
+    };
+    if (ctx.mode !== "tui") return;
     let connected: boolean | undefined;
     let synced = false;
 
@@ -262,11 +283,6 @@ export default function browse(pi: ExtensionAPI) {
       timer = setTimeout(refresh, 3000).unref();
     }
 
-    stop = () => {
-      controller.abort();
-      clearTimeout(timer);
-      ctx.ui.setStatus("pi-browse", undefined);
-    };
     void refresh();
   });
   pi.on("session_shutdown", () => {

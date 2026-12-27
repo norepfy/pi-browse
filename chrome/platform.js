@@ -4,13 +4,13 @@ const base = "https://platform.openai.com/settings/organization/";
 const general = base + "general";
 const grants = base + "billing/credit-grants";
 
-/** Runs in an isolated world. @param {string} url @param {string} org */
-function inspect(url, org) {
+/** Runs in an isolated world. @param {string} url */
+function inspect(url) {
   if (!document.hidden || location.href !== url) return;
   if (url.endsWith("/general")) {
     const ids = Array.from(document.querySelectorAll("input[readonly]"),
       el => /** @type {HTMLInputElement} */ (el).value).filter(v => /^org-[\w-]+$/.test(v));
-    if (ids.length === 1) return ids[0] === org ? "match" : "mismatch";
+    if (ids.length === 1) return ids[0];
     return;
   }
   for (const table of document.querySelectorAll("table")) {
@@ -43,7 +43,7 @@ export function createPlatformCredits(api) {
   /** @typedef {{documentId:string, timer:ReturnType<typeof setTimeout>}} Idle */
   /** @type {Idle | undefined} */
   let idle;
-  /** @type {{org:string, result:Promise<string>} | undefined} */
+  /** @type {{org:string, result:Promise<{org:string,table:string}>} | undefined} */
   let pending;
   /** @type {Set<number> | undefined} */
   let opening;
@@ -152,10 +152,10 @@ export function createPlatformCredits(api) {
         const tab = await owned();
         if (!target || !tab) throw Error("Background tab no longer owned");
         if (tab.pendingUrl || tab.status !== "complete") continue;
-        if (tab.url?.startsWith("https://auth.openai.com/")) throw Error("Platform sign-in required");
+        if (tab.url?.startsWith("https://auth.openai.com/")) throw Object.assign(Error("Platform sign-in required"), {code:"sign-in"});
         if (tab.url !== url) continue;
         const [res] = await api.scripting.executeScript({
-          target: {tabId:target.id}, world:"ISOLATED", func:inspect, args:[url,org],
+          target: {tabId:target.id}, world:"ISOLATED", func:inspect, args:[url],
         });
         if (res?.result && res.documentId) return {result:res.result, documentId:res.documentId};
       }
@@ -177,7 +177,8 @@ export function createPlatformCredits(api) {
       idle = undefined;
       await tabs.update(target.id, {url:general});
       const organization = await read(general);
-      if (organization.result !== "match") throw Error("Platform organization mismatch");
+      // Never even open billing for an unrelated organization.
+      if (organization.result !== org) throw Object.assign(Error("Platform organization mismatch"), {code:"organization"});
       const tab = await owned(organization.documentId);
       if (!target || tab?.url !== general || tab.pendingUrl) throw Error("Platform tab changed");
       await tabs.update(target.id, {url:grants});
@@ -186,7 +187,7 @@ export function createPlatformCredits(api) {
       if (!target || final?.url !== grants || final.pendingUrl) throw Error("Platform tab changed");
       const lease = {documentId:table.documentId, timer:setTimeout(() => void close(lease), idleMs)};
       idle = lease;
-      return table.result;
+      return {org:organization.result, table:table.result};
     } catch (error) {
       await close();
       throw error;

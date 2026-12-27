@@ -42,6 +42,12 @@
 - 上传文件前先放到 `~/.local/share/pi-browse/uploads/`（Windows 为 `%LOCALAPPDATA%\pi-browse\uploads\`），再告诉 Pi 文件名。只支持不超过 700 KiB 的普通文件，不支持链接。
 - 提交后没看到回执，先核对页面，别重复提交。遇到验证码或限流请手动处理。
 
+## 可选：读取 Platform 赠额表
+
+浏览功能不依赖 Codex。要自动查询 API 余额，在同一 Pi 会话中启用 [pi-codex](https://github.com/norepfy/pi-codex)，再用 `/codex credits` → `Connect Chrome` 授权。Browse 在专用的非活动标签页中核对当前组织，匹配后才访问账单并读取已渲染的赠额表，不切换组织、不主动发起登录。标签页可复用，空闲十分钟后关闭；一旦你接手，Browse 就不再操作它。
+
+**扩展约定：** `pi.events` 的 `openai:platform-grants:v1` 事件只携带 `offer` 回调。提供方同步调用 `offer(read)`，此时不执行查询。分发结束且仅有一个应答时，调用方才可使用一次当前会话的 `read(expectedOrg, signal: AbortSignal) → Promise<{org: string, table: string}>`。组织和表格只通过这次私下调用传递，不上事件总线；无需账号、凭据、网址、脚本或标签页句柄。读取失败时可通过错误的 `code`（`offline`、`profiles`、`sign-in`、`organization`）区分原因，不要直接展示原始报错。该能力不是模型工具，也不能用来隔离不可信扩展。
+
 <details>
 <summary>更新与卸载</summary>
 

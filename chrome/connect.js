@@ -43,8 +43,8 @@ export function connect(handle, credits) {
       }
       const { id, deadline, payload } = message;
       if (!Number.isSafeInteger(id) || !(deadline > Date.now())) return;
-      // This maintenance command is local to the private native port. It isn't
-      // a page operation and is never advertised as a Pi tool.
+      // Maintenance and grants reads are private native operations, not Pi tools.
+      const grants = payload?.op === "platformCredits";
       active++;
       try {
         if (reloading) throw Error("Reload in progress.");
@@ -71,7 +71,9 @@ export function connect(handle, credits) {
           port.postMessage({ id, value: "Reload requested" });
           return;
         }
-        const value = payload?.op === "platformCredits" && payload.session === "pi-codex"
+        if (grants && (Object.keys(payload).length !== 2 || !Object.hasOwn(payload, "org")))
+          throw Error("Invalid grants request");
+        const value = grants
           ? await credits.check(payload.org, deadline)
           : await handle(payload);
         if (port !== current) return;
@@ -84,7 +86,8 @@ export function connect(handle, credits) {
       } catch (error) {
         if (port !== current) return;
         try {
-          port.postMessage({ id, error: String(error instanceof Error ? error.message : error).slice(0, 8192) });
+          const code = grants && error instanceof Error && "code" in error ? error.code : undefined;
+          port.postMessage({ id, ...(code ? {code} : {}), error: String(error instanceof Error ? error.message : error).slice(0, 8192) });
         } catch {
           port.disconnect();
           reconnect();

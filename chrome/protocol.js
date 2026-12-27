@@ -30,7 +30,7 @@ export const operations = {
 };
 
 /** @typedef {{op: keyof typeof operations, session: string, tab?: string, ref?: string,
- * value?: string, match?: string, offset?: number, limit?: number, active?: boolean, trusted?: boolean, file?: string, prose?: boolean, recoveryPrefix?: string}} Command */
+ * value?: string, match?: string, offset?: number, limit?: number, active?: boolean, fresh?: boolean, trusted?: boolean, file?: string, prose?: boolean, recoveryPrefix?: string}} Command */
 
 /** @param {Command} cmd */
 export function validate(cmd) {
@@ -38,8 +38,9 @@ export function validate(cmd) {
   if (!Object.hasOwn(operations, cmd.op)) throw Error("Unknown browse operation.");
   if (cmd.prose !== undefined && (cmd.op !== "see" || typeof cmd.prose !== "boolean"))
     throw Error("Prose is a read-only see option.");
-  if (cmd.active !== undefined && (cmd.op !== "open" || typeof cmd.active !== "boolean"))
-    throw Error("active is a boolean for open only.");
+  for (const key of /** @type {const} */ (["active", "fresh"]))
+    if (cmd[key] !== undefined && (cmd.op !== "open" || typeof cmd[key] !== "boolean"))
+      throw Error(key + " is a boolean for open only.");
   if (cmd.trusted !== undefined && (typeof cmd.trusted !== "boolean" || !["click","fill","press","upload"].includes(cmd.op)))
     throw Error("trusted is a boolean for click, fill, press or upload only.");
   for (const key of /** @type {const} */ (["tab", "ref", "match", "value"]))

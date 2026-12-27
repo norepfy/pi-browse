@@ -31,20 +31,30 @@ export function connect(handle, credits) {
       return;
     }
     current = port;
-    port.onDisconnect.addListener(() => {
+    /** @type {Map<number, AbortController>} */
+    const reads = new Map();
+    const disconnected = () => {
       void chrome.runtime.lastError;
-      if (port === current) reconnect();
-    });
+      if (port !== current) return;
+      for (const read of reads.values()) read.abort();
+      reads.clear();
+      reconnect();
+    };
+    port.onDisconnect.addListener(disconnected);
     port.onMessage.addListener(async message => {
       if (port !== current) return;
       if (message.ready) {
         delay = 250;
         return;
       }
+      if (Number.isSafeInteger(message.cancel) && Object.keys(message).length === 1) {
+        reads.get(message.cancel)?.abort();
+        return;
+      }
       const { id, deadline, payload } = message;
-      if (!Number.isSafeInteger(id) || !(deadline > Date.now())) return;
+      if (!Number.isSafeInteger(id) || reads.has(id) || !(deadline > Date.now())) return;
       // Maintenance and grants reads are private native operations, not Pi tools.
-      const grants = payload?.op === "platformCredits";
+      const read = payload?.op === "platformCredits" ? new AbortController() : undefined;
       active++;
       try {
         if (reloading) throw Error("Reload in progress.");
@@ -63,20 +73,20 @@ export function connect(handle, credits) {
           // can destroy this port before the acknowledgement is delivered.
           reloading = true;
           try {
-            await credits.closeIdle();
-            if (port !== current) throw Error("Chrome disconnected during reload.");
-            handle.assertReloadable();
             chrome.runtime.reload();
           } catch (error) { reloading = false; throw error; }
           port.postMessage({ id, value: "Reload requested" });
           return;
         }
-        if (grants && (Object.keys(payload).length !== 2 || !Object.hasOwn(payload, "org")))
-          throw Error("Invalid grants request");
-        const value = grants
-          ? await credits.check(payload.org, deadline)
+        if (read) {
+          if (Object.keys(payload).length !== 2 || !Object.hasOwn(payload, "org"))
+            throw Error("Invalid grants request");
+          reads.set(id, read);
+        }
+        const value = read
+          ? await credits.check(payload.org, deadline, read.signal)
           : await handle(payload);
-        if (port !== current) return;
+        if (port !== current || read?.signal.aborted) return;
         if (value === undefined) throw Error("Chrome handler must return a JSON value");
         const reply = { id, value };
         if (new TextEncoder().encode(JSON.stringify(reply)).length > 16 * 1024 * 1024) {
@@ -84,15 +94,16 @@ export function connect(handle, credits) {
         }
         port.postMessage(reply);
       } catch (error) {
-        if (port !== current) return;
+        if (port !== current || read?.signal.aborted) return;
         try {
-          const code = grants && error instanceof Error && "code" in error ? error.code : undefined;
+          const code = read && error instanceof Error && "code" in error ? error.code : undefined;
           port.postMessage({ id, ...(code ? {code} : {}), error: String(error instanceof Error ? error.message : error).slice(0, 8192) });
         } catch {
           port.disconnect();
-          reconnect();
+          disconnected();
         }
       } finally {
+        if (read) reads.delete(id);
         active--;
       }
     });

@@ -43,14 +43,16 @@ function snapshot(value,data) {
 /** @param {Socket} socket */
 async function serve(socket) {
   const id = ++sequence;
-  const timer = setTimeout(() => socket.destroy(), timeout);
+  const expires = Date.now() + timeout;
+  let timer = setTimeout(() => socket.destroy(), timeout);
+  let grants = false;
   socket.on("close", () => {
     clearTimeout(timer);
-    pending.delete(id);
+    if (pending.delete(id) && grants) process.stdout.write(frame({ cancel: id }, requestLimit));
   });
   try {
     for await (const message of frames(socket, requestLimit)) {
-      if (socket.destroyed || pending.has(id) ||
+      if (socket.destroyed || socket.writableEnded || pending.has(id) ||
           !isObject(message) || !Object.hasOwn(message, "payload") ||
           typeof message.deadline !== "number" || !Number.isSafeInteger(message.deadline) ||
           message.deadline <= Date.now()) {
@@ -69,8 +71,14 @@ async function serve(socket) {
         }
         cmd.file = path;
       }
+      const data = frame({ id, payload: cmd, deadline: message.deadline }, requestLimit);
+      grants = isObject(cmd) && cmd.op === "platformCredits";
+      if (grants && message.deadline < expires) {
+        clearTimeout(timer);
+        timer = setTimeout(() => socket.destroy(), message.deadline - Date.now());
+      }
       pending.set(id, socket);
-      process.stdout.write(frame({ id, payload: message.payload, deadline: message.deadline }, requestLimit));
+      process.stdout.write(data);
     }
   } catch {
     socket.destroy();
@@ -103,6 +111,7 @@ for await (const reply of frames(process.stdin, replyLimit)) {
   if (!isObject(reply) || typeof reply.id !== "number") continue;
   const socket = pending.get(reply.id);
   if (!socket || socket.destroyed || socket.writableEnded) continue;
+  pending.delete(reply.id);
   socket.end(frame(reply, replyLimit));
 }
 // EOF means the Chrome port is gone. Drop every outstanding local request.

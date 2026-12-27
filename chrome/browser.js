@@ -198,14 +198,40 @@ export function createBrowser(api, reserved = () => false) {
   }, {...filter, types:["main_frame","xmlhttprequest","ping"]});
   api.webRequest.onErrorOccurred.addListener(e => observe(e, false), filter);
 
-  /** @param {number} id */
-  async function frame(id) {
-    const f = await api.webNavigation.getFrame({ tabId: id, frameId: 0 }).catch(() => null);
-    return f?.documentLifecycle === "active" && web(f.url) ? f : null;
+  const loading = "Already opening. Check tabs when ready.";
+  const sleeping = "Tab unloaded. Wake it manually in Chrome or open with fresh:true for a new tab.";
+  const failed = "Navigation failed. Check the page in Chrome or open with fresh:true for a new tab.";
+
+  // Chrome can report a complete, active frame at the requested URL even
+  // for its own error page. Never bind it or wake a discarded tab to probe it.
+  /** @param {chrome.tabs.Tab | null} t @param {boolean} [settledOnly] */
+  async function frame(t, settledOnly = false) {
+    if (t?.id == null || reserved(t.id)) return stale;
+    if (t.discarded || t.status === "unloaded") return sleeping;
+    const ready = t.status === "complete";
+    if (t.pendingUrl || (settledOnly && !ready)) return loading;
+    const f = await nav.getFrame({ tabId:t.id, frameId:0 }).catch(() => null);
+    if (reserved(t.id)) return stale;
+    if (f?.documentLifecycle !== "active" || !web(f.url) || f.url !== t.url)
+      return ready ? stale : loading;
+    if (f.errorOccurred) {
+      // Stopping a resource can flag a live editor too. A Chrome error page
+      // rejects even a no-op. Target this document only and read no content.
+      const [probe] = await api.scripting.executeScript({
+        target:{tabId:t.id, documentIds:[f.documentId]}, func:() => true,
+      }).catch(() => []);
+      if (!probe?.result || probe.documentId !== f.documentId) return failed;
+    }
+    return { id:t.id, documentId:f.documentId, url:f.url, ready };
   }
 
-  /** @param {string} session @param {number} id @param {DocumentRef} target */
-  function bind(session, id, { documentId, url }) {
+  /** @param {number} id */
+  async function current(id) {
+    return frame(await api.tabs.get(id).catch(() => null));
+  }
+
+  /** @param {string} session @param {DocumentRef & {id:number}} target */
+  function bind(session, { id, documentId, url }) {
     for (const [key, h] of handles) {
       if (h.session === session && h.id === id && h.documentId === documentId && h.url === url) return key;
     }
@@ -232,31 +258,56 @@ export function createBrowser(api, reserved = () => false) {
     const all = (await visibleTabs()).filter(t => web(t.url) && matches(t.title + " " + t.url, match));
     const items = all.slice(offset, offset + Math.min(limit, 100));
     const lines = await Promise.all(items.map(async t => {
-      const f = t.id == null ? null : await frame(t.id);
-      const key = f && t.id != null && f.url === t.url && !t.pendingUrl ? bind(session, t.id, f) : "(unavailable)";
-      return `${key} w${t.windowId} ${short((t.title ?? "").replace(/\s+/g, " "), 100)} ${short(publicUrl(t.url ?? ""), 180)}`;
+      const f = await frame(t);
+      const key = typeof f === "string" ? `(${f})` : bind(session, f);
+      const title = typeof f === "string" ? "" : short((t.title ?? "").replace(/\s+/g, " "), 100);
+      return `${key} w${t.windowId} ${title} ${short(publicUrl(t.url ?? ""), 180)}`;
     }));
     if (offset + items.length < all.length) lines.push(`More: tabs offset=${offset + items.length}`);
     return lines.join("\n") || "No matching web tabs.";
   }
 
   /** @param {Command} cmd */
-  async function open({ session, value = "", active = false }) {
+  async function open({ session, value = "", active = false, fresh = false }) {
     if (!web(value) || !URL.canParse(value)) throw new Error("open needs an http(s) URL in value.");
-    const dest = new URL(value);
-    if (dest.username || dest.password) throw Error("Do not put credentials in URLs.");
+    const { href, username, password } = new URL(value);
+    if (username || password) throw Error("Do not put credentials in URLs.");
+    // Reserve before querying: two concurrent opens can both see an empty list.
+    if (!fresh && [...opening].some(o => o.url === href)) return loading;
     /** @type {Opening} */
-    const pending = {url:dest.href, tabs:new Map()};
+    const pending = {url:href, tabs:new Map()};
     opening.add(pending);
     try {
+      if (!fresh) {
+        const same = (await visibleTabs()).filter(t => t.url === href || t.pendingUrl === href);
+        if (!opening.has(pending)) throw Error(stale);
+        if (same.length) {
+          const frames = await Promise.all(same.map(t => frame(t, true)));
+          if (!opening.has(pending)) throw Error(stale);
+          const settled = frames.filter(f => typeof f !== "string");
+          if (!settled.length) {
+            if (frames.includes(loading)) return loading;
+            if (frames.includes(sleeping)) return sleeping;
+            if (frames.includes(failed)) return failed;
+            throw Error(stale);
+          }
+          const keys = settled.slice(0, 10).map(f => bind(session, f));
+          const more = settled.length > keys.length ? " (more in tabs)" : "";
+          return `Already open. Use see with ${keys.join(", ")}${more}, or open with fresh:true for a new tab.`;
+        }
+      }
       const { id } = await api.tabs.create({ url: value, active });
       if (id == null) throw new Error(stale);
       pending.id = id;
       const f = await waitForOpen(id);
-      const key = bind(session, id, f);
+      if (typeof f === "string") return `Created tab ${id}. ${f}`;
+      // A committed document can outlive the readiness deadline. Never infer
+      // ownership later from a matching URL, even for the creating session.
       const doc = pending.tabs.get(id);
-      if (opening.has(pending) && doc && doc !== "started" && doc.documentId === f.documentId && doc.url === f.url)
+      if (f && opening.has(pending) && doc && doc !== "started" && doc.documentId === f.documentId && doc.url === f.url)
         opened.set(id, {session, ...doc});
+      if (!f?.ready) throw new Error(`Created tab ${id}, page not ready. Check tabs; do not open again.`);
+      const key = bind(session, f);
       return `${key} ${short(publicUrl(f.url), 240)}`;
     } finally {
       opening.delete(pending);
@@ -265,16 +316,15 @@ export function createBrowser(api, reserved = () => false) {
 
   /** @param {number} id */
   async function waitForOpen(id) {
-    for (let n = 0; n < 60; n++) {
+    for (let n = 0; ; n++) {
       const t = await api.tabs.get(id).catch(() => null);
       if (!t) throw new Error(stale);
-      if (!t.pendingUrl && t.status === "complete") {
-        const f = await frame(id);
-        if (f && f.url === t.url) return f;
-      }
+      const expired = n === 60;
+      const f = await frame(t, !expired);
+      if (f !== stale && f !== loading) return f;
+      if (expired) return null;
       await new Promise(resolve => setTimeout(resolve, 100));
     }
-    throw new Error(`Created tab ${id}, page not ready. Check tabs; do not open again.`);
   }
 
   /** @param {Command} cmd @returns {Promise<string>} */
@@ -295,11 +345,11 @@ export function createBrowser(api, reserved = () => false) {
         return url.href === wanted.href;
       });
       const [t] = candidates;
-      if (candidates.length !== 1 || t.id === undefined || t.pendingUrl)
+      if (candidates.length !== 1)
         throw Error("Need exactly one settled tab at this URL. Use tabs.");
-      const f = await frame(t.id);
-      if (!f || f.url !== t.url) throw Error(stale);
-      const key = bind(session,t.id,f);
+      const f = await frame(t);
+      if (typeof f === "string") throw Error(f);
+      const key = bind(session,f);
       return key + "\n" + await run({...cmd,tab:key});
     }
     const h = handles.get(tab);
@@ -314,9 +364,10 @@ export function createBrowser(api, reserved = () => false) {
         : "";
     };
     const verify = async () => {
-      const [f, live] = await Promise.all([frame(id), api.tabs.get(id).catch(() => null)]);
-      if (reserved(id) || !f || f.documentId !== documentId || f.url !== url || h !== handles.get(tab) ||
-          live?.url !== url || live.pendingUrl) throw new Error(stale);
+      const f = await current(id);
+      if (typeof f === "string") throw Error(cmd.op === "see" ? f : stale);
+      if (f.documentId !== documentId || f.url !== url || h !== handles.get(tab)) throw Error(stale);
+      if (cmd.op === "close" && !f.ready) throw Error("Page not ready to close.");
       if (write && pause()) throw Error(pause());
     };
     await verify();
@@ -418,13 +469,13 @@ export function createBrowser(api, reserved = () => false) {
           // Chrome delivers the click receipt. Never transfer refs or inspect
           // the destination automatically, even within the same document.
           if (h.routed && cmd.op === "click" && !cmd.trusted && !result.error && result.text) {
-            const [f,live] = await Promise.all([frame(id),api.tabs.get(id).catch(()=>null)]);
+            const f = await current(id);
             // Routing already removed h, so disconnect cannot invalidate it again.
-            if (epoch === connectionEpoch && f?.documentId === documentId && live?.url === f.url && !live.pendingUrl &&
+            if (epoch === connectionEpoch && typeof f !== "string" && f.documentId === documentId &&
                 f.url !== url && new URL(f.url).origin === new URL(url).origin) {
               if (result.text.includes("\nSTOP:")) return result.text;
               return "Route changed. Click dispatched; outcome unknown. Do not repeat. Verify with see tab=" +
-                bind(session,id,f);
+                bind(session,f);
             }
           }
           throw new Error(stale);

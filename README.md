@@ -41,7 +41,7 @@ Requires Linux, macOS, or Windows, Node.js 22.19+, Chrome 120+, and Pi.
 - Keep Developer mode enabled and turn on Pi Browse in **only one** Chrome profile. Chrome may show a debugging banner during screenshots or inspection.
 - Browse compares the full URL currently open or loading, including the query string and fragment. It offers matching tabs without taking ownership of them. A redirect can change the URL. Ask for a separate tab when you need a clean copy.
 - Browse won't reload a discarded tab or a failed page. You can wake the original tab in Chrome or ask for a new one. Stopping a slow load doesn't prevent you from continuing a usable draft.
-- A third-party beacon returning 403 or 429 appears in `net` without blocking the whole tab. A page-level restriction still stops edits. Check any previous submission before trying again.
+- Cross-origin 403/429 responses appear in `net` without locking the tab. After a denied cross-origin API write, inspect the outcome with `see` before another submission. Never replay blindly. Document and same-origin restrictions still stop edits.
 - Put files to upload in `~/.local/share/pi-browse/uploads/` (`%LOCALAPPDATA%\pi-browse\uploads\` on Windows) and give Pi the filename. Regular files only, up to 700 KiB (no symlinks).
 - No receipt after submit? Inspect the page first instead of clicking again. Handle CAPTCHAs and rate limits manually.
 

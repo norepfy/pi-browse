@@ -8,8 +8,8 @@ const stale = "Tab/document changed or unavailable. Run tabs, then see. Verify s
  * @typedef {{url:string, documentId:string}} DocumentRef
  * @typedef {{id?:number, url:string, tabs:Map<number, "started" | DocumentRef | null>}} Opening
  * @typedef {{id:number, session:string, url:string, documentId:string, revision:number,
- *   routed?:boolean, needsCheck?:string, denied?:{status:number}, snapshot?:{query:string,text:string,rows:boolean}, inspecting:number, since?:number, action?:number}} Handle
- * @typedef {{documentId:string, origin:string, pending:Map<string, number>, droppedThrough:number,
+ *   routed?:boolean, needsCheck?:string, snapshot?:{query:string,text:string,rows:boolean}, inspecting:number, since?:number, action?:number}} Handle
+ * @typedef {{documentId:string, pending:Map<string, number>, droppedThrough:number,
  *   log:Map<string, {seq:number, text:string, failure?:number}>}} Watch
  */
 
@@ -178,18 +178,7 @@ export function createBrowser(api, reserved = () => false) {
     }
     const url = new URL(e.url);
     const status = "error" in e ? e.error : "statusCode" in e ? e.statusCode : "pending";
-    if (status === 403 || status === 429) {
-      if (url.origin === watch.origin) {
-        restrictions.set(e.tabId, {documentId:watch.documentId, status});
-      } else if (e.type === "xmlhttprequest" && !["GET","HEAD","OPTIONS"].includes(e.method)) {
-        // A rejected cross-origin mutation can invalidate a pending submission,
-        // not the document. Report it once per observer on fresh inspection.
-        for (const h of handles.values()) {
-          if (h.id === e.tabId && h.documentId === watch.documentId && h.since !== undefined && h.since < seq)
-            h.denied = {status};
-        }
-      }
-    }
+    // Fetch/XHR/beacon failures don't establish document access restrictions.
     // Show recent updates, but use the original start for session and action boundaries.
     watch.log.delete(requestId);
     watch.log.set(requestId, { seq, failure:typeof status === "number" && status >= 400 ? status : undefined, text: `#${requestId} ${e.method} ${status} ${short(url.origin + url.pathname, 180)}` });
@@ -367,8 +356,16 @@ export function createBrowser(api, reserved = () => false) {
     const pause = () => {
       const block = restrictions.get(id);
       return block?.documentId === documentId
-        ? "STOP: HTTP " + block.status + " observed; cause unknown. Preserve this page, no retries. Ask the user to check access and prior results."
+        ? "STOP: HTTP " + block.status + " on the main document. Preserve this page, no retries. Ask the user to check access and prior results."
         : "";
+    };
+    const actionTraffic = () => {
+      const since = h.action;
+      if (since === undefined) return "";
+      const failures = [...(watches.get(id)?.log.values() ?? [])]
+        .filter(r => r.seq > since && r.failure).map(r => r.failure);
+      return failures.length ? "\nHTTP " + failures.slice(-3).join(", ") +
+        " since action (cause unknown; check the result and net before retrying)." : "";
     };
     const verify = async () => {
       const f = await current(id);
@@ -407,9 +404,6 @@ export function createBrowser(api, reserved = () => false) {
       throw new Error("Tab busy. Verify state with see before continuing.");
     if (write && h.needsCheck) throw Error("Previous action may have taken effect. Inspect the target or a complete unfiltered see before acting; do not repeat a submission.");
     const submission = ["click","press","drag","upload"].includes(cmd.op);
-    const denied = h.denied;
-    if (submission && denied)
-      throw Error("STOP: Cross-origin HTTP " + denied.status + ". Inspect with see before submitting; do not replay.");
     if (exclusive) busy.add(id);
     if (write) {
       // Page JS may mutate arbitrary controls, including this session's refs.
@@ -430,7 +424,7 @@ export function createBrowser(api, reserved = () => false) {
     const start = sequence;
     if (kind === "inspect") {
       if (!cmd.prose && watches.get(id)?.documentId !== documentId) {
-        watches.set(id, { documentId, origin:new URL(url).origin, pending: new Map(), droppedThrough: start, log: new Map() });
+        watches.set(id, { documentId, pending: new Map(), droppedThrough: start, log: new Map() });
         trim(watches, 64);
       }
       h.inspecting++;
@@ -513,6 +507,7 @@ export function createBrowser(api, reserved = () => false) {
       if (write) {
         if (!submission) h.needsCheck = undefined;
         if (pause()) return text + "\n" + pause();
+        if (submission) return text + actionTraffic();
       }
       if (kind === "inspect") {
         if (revision !== h.revision) throw new Error("Page changed while reading. Use see again.");
@@ -524,19 +519,8 @@ export function createBrowser(api, reserved = () => false) {
         const view = cmd.op === "diff" && previous ? changes(previous.text,text) : text;
         if (stopped) return text;
         if (pause()) return pause() + "\n" + view;
-        if (h.needsCheck) return view + "\nPrevious target not inspected; writes remain paused.";
-        if (denied && (cmd.op === "see" || checked)) {
-          if (h.denied === denied) h.denied = undefined;
-          return view + "\nCross-origin HTTP " + denied.status + "; cause unknown. Check net and prior results; do not replay.";
-        }
-        if (cmd.op === "near" && h.action !== undefined) {
-          const since = h.action;
-          const failures = [...(watches.get(id)?.log.values() ?? [])]
-            .filter(r => r.seq > since && r.failure).map(r=>r.failure);
-          if (failures.length) return view + "\nHTTP " + failures.slice(-3).join(", ") +
-            " since action (cause unknown; net has request metadata only).";
-        }
-        return view;
+        const evidence = cmd.op === "near" || checkRef ? actionTraffic() : "";
+        return view + evidence + (h.needsCheck ? "\nPrevious target not inspected; writes remain paused." : "");
       }
       return text;
     } finally {

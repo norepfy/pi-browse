@@ -13,11 +13,24 @@ function inspect(url) {
     if (ids.length === 1) return ids[0];
     return;
   }
+  // Keep the DOM's row and cell boundaries. The reader decides whether a
+  // candidate really is the grants table; this layer doesn't interpret labels.
+  const tables = [];
   for (const table of document.querySelectorAll("table")) {
-    if (!/^Received\s+State\s+Balance\s+Expires\s/.test(table.innerText.trim())) continue;
-    if (!table.querySelector("tbody td") || table.innerText.length > 32000) return;
-    return table.innerText.trim();
+    if (!table.checkVisibility({visibilityProperty:true, opacityProperty:true})) continue;
+    const header = table.rows[0];
+    if (!header || header.cells.length !== 4 ||
+        (!table.tHead && !Array.from(header.cells).every(c => c.tagName === "TH"))) continue;
+    if (table.innerText.length > 32000 || table.rows.length > 1000) return;
+    const rows = Array.from(table.rows, row => {
+      if (row.closest("table") !== table || !row.checkVisibility({visibilityProperty:true, opacityProperty:true}) ||
+          row.cells.length !== 4 || Array.from(row.cells).some(c => c.colSpan !== 1 || c.rowSpan !== 1 ||
+            !c.checkVisibility({visibilityProperty:true, opacityProperty:true}) || c.querySelector("table"))) return [];
+      return Array.from(row.cells, cell => cell.innerText.trim());
+    });
+    tables.push(rows);
   }
+  if (tables.some(rows => rows.length > 1) && JSON.stringify(tables).length <= 32000) return tables;
 }
 
 const platformOrigin = new URL(base).origin;
@@ -44,7 +57,7 @@ export function createPlatformCredits(api) {
   // Activation, replacement or removal can precede tabs.create's reply.
   /** @type {Map<number, Slot> | undefined} */
   let opening;
-  /** @type {{org:string, clients:number, stop:AbortController, result:Promise<{org:string,table:string}>} | undefined} */
+  /** @type {{org:string, clients:number, stop:AbortController, result:Promise<{org:string,tables:string[][][]}>} | undefined} */
   let pending;
 
   /** @param {number} id */
@@ -201,7 +214,7 @@ export function createPlatformCredits(api) {
     nav.onBeforeNavigate.addListener(navigating);
     nav.onCommitted.addListener(committed);
     nav.onErrorOccurred.addListener(committed);
-    let table;
+    let tables;
     try {
       checkAccess();
       // Reserve the id before loading any web content.
@@ -216,22 +229,22 @@ export function createPlatformCredits(api) {
       opening = undefined;
       // Never even open billing for an unrelated organization.
       if (await read(general) !== org) throw Object.assign(Error("Platform organization mismatch"), {code:"organization"});
-      table = await read(grants);
+      tables = await read(grants);
     } finally {
       opening = undefined;
       if (await owned() && reserved != null) {
         // Requesting a close isn't evidence that the tab is gone.
         await tabs.remove(reserved).catch(() => {});
       } else {
-        table = undefined;
+        tables = undefined;
       }
       reserved = undefined;
       nav.onBeforeNavigate.removeListener(navigating);
       nav.onCommitted.removeListener(committed);
       nav.onErrorOccurred.removeListener(committed);
     }
-    if (!table || interrupted) throw Error("Platform tab changed");
-    return {org, table};
+    if (!Array.isArray(tables) || interrupted) throw Error("Platform tab changed");
+    return {org, tables};
   }
 
   /** @param {string} org @param {number} deadline @param {AbortSignal} [signal] */

@@ -421,8 +421,10 @@ export async function page(cmd) {
     // Check again between events: site handlers can change both synchronously.
     function scanGuards() {
       modals.clear();
-      // A heading may describe an error. Require a standalone status, not a topic prefix.
-      const denied = /^(?:403 forbidden|429 too many requests|access denied|too many requests|verify (?:that )?you(?:'re| are) (?:a )?human|访问被拒绝|请求过于频繁|请完成人机验证|请完成安全验证)[.!。！]?$/i;
+      // An existing tab may have loaded before network observation started.
+      // Headings and alerts are page content, not HTTP status codes.
+      const navigation = /** @type {PerformanceNavigationTiming | undefined} */ (performance.getEntriesByType("navigation")[0]);
+      if (navigation?.responseStatus === 403 || navigation?.responseStatus === 429) return true;
       /** @param {Document|ShadowRoot} root @returns {boolean} */
       function blocked(root) {
         for (const node of root.querySelectorAll("*")) {
@@ -435,7 +437,7 @@ export async function page(cmd) {
             const initial = state.selections ??= new WeakMap();
             if (!initial.has(node)) initial.set(node,node.selectedOptions.item(0));
           }
-          if (!node.shadowRoot && !node.matches("iframe,input,[data-sitekey],h1,[role=alert],[role=alertdialog],dialog[open]")) continue;
+          if (!node.shadowRoot && !node.matches("iframe,input,[data-sitekey],dialog[open]")) continue;
           if (is(node,"dialog") && node.matches(":modal")) {
             const doc = node.ownerDocument;
             const stack = modals.get(doc) ?? [];
@@ -445,12 +447,20 @@ export async function page(cmd) {
           if (node.shadowRoot && blocked(node.shadowRoot)) return true;
           if (!visible(node)) continue;
           if (is(node,"iframe")) {
-            if (/captcha|turnstile|人机验证/i.test(node.title) && node.clientHeight > 40) return true;
+            // A frame's title is descriptive, not proof of verification.
+            const src = URL.parse(node.getAttribute("src") ?? "", node.baseURI);
+            if (!node.hasAttribute("srcdoc") && src?.protocol === "https:" && (
+              (["www.google.com", "www.recaptcha.net"].includes(src.hostname) &&
+                /^\/recaptcha\/(?:api2|enterprise)\/(?:anchor|bframe)$/.test(src.pathname) &&
+                (src.pathname.endsWith("/bframe") || src.searchParams.get("size") !== "invisible")) ||
+              (src.hostname === "challenges.cloudflare.com" && src.pathname.startsWith("/cdn-cgi/challenge-platform/")) ||
+              (src.hostname === "newassets.hcaptcha.com" && src.pathname.startsWith("/captcha/") &&
+                ["checkbox", "challenge"].includes(new URLSearchParams(src.hash.slice(1)).get("frame") ?? ""))
+            )) return true;
             if (node.contentDocument && blocked(node.contentDocument)) return true;
           }
-          if (node.matches('input[name*="captcha" i],input[autocomplete="one-time-code"],[data-sitekey]:not([data-size=invisible])')) return true;
-          if (node.matches('h1,[role=alert],[role=alertdialog],dialog[open]') && !node.isContentEditable &&
-              denied.test(clean(node.innerText))) return true;
+          if (node.matches('input[autocomplete="one-time-code"]') ||
+              (node.getAttribute("data-sitekey")?.trim() && node.getAttribute("data-size") !== "invisible")) return true;
         }
         return false;
       }

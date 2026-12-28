@@ -246,7 +246,7 @@ export default function browse(pi: ExtensionAPI) {
     stop?.();
     const controller = new AbortController();
     // Discovery is inert. The chosen reader is single-use and dies with this session.
-    const unsubscribe = pi.events.on("openai:platform-grants:v1", offer => {
+    const unsubscribe = pi.events.on("openai:platform-grants:v2", offer => {
       if (typeof offer !== "function" || controller.signal.aborted) return;
       let used = false;
       offer(async (org: string, signal: AbortSignal) => {
@@ -256,8 +256,8 @@ export default function browse(pi: ExtensionAPI) {
         const result = await request({op:"platformCredits", org}, active, false);
         active.throwIfAborted();
         if (!result || typeof result !== "object" || !("org" in result) || result.org !== org ||
-            !("table" in result) || typeof result.table !== "string") throw Error("Invalid grants reply");
-        return {org, table:result.table};
+            !("tables" in result) || !Array.isArray(result.tables)) throw Error("Invalid grants reply");
+        return {org, tables:result.tables};
       });
     });
     let timer: NodeJS.Timeout | undefined;

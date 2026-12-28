@@ -3,7 +3,7 @@
   "version": "0.2.14",
   "description": "Work in existing signed-in Chrome tabs from Pi",
   "type": "module",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/norepfy/pi-browse.git"

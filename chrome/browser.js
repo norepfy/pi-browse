@@ -178,10 +178,11 @@ export function createBrowser(api, reserved = () => false) {
     }
     const url = new URL(e.url);
     const status = "error" in e ? e.error : "statusCode" in e ? e.statusCode : "pending";
-    // Rate limiting is actionable even on a separate API origin. Foreign
-    // read-only 403s (e.g. metrics) remain visible in net, not a document lock.
-    if (status === 429 || (status === 403 &&
-        (url.origin === watch.origin || !["GET","HEAD","OPTIONS"].includes(e.method))))
+    // A foreign beacon is not evidence of the document's access state.
+    // Keep its failure in net, without clearing any real document/API lock.
+    const foreignPing = e.type === "ping" && url.origin !== watch.origin;
+    if (!foreignPing && (status === 429 || (status === 403 &&
+        (url.origin === watch.origin || !["GET","HEAD","OPTIONS"].includes(e.method)))))
       restrictions.set(e.tabId, {documentId:watch.documentId, status});
     // Show recent updates, but use the original start for session and action boundaries.
     watch.log.delete(requestId);

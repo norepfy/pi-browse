@@ -11,7 +11,7 @@ export async function page(cmd) {
   /** @typedef {HTMLElement & Partial<Pick<HTMLInputElement, "value"|"name"|"type"|"form"|"labels"|"alt"|"placeholder"|"checked"|"indeterminate"|"readOnly"|"required"|"validity"|"validationMessage"|"autocomplete">> & {href?:string}} Control
    * @typedef {{key:string, root:Document|ShadowRoot, owner:HTMLFormElement|null, draft:string|boolean|undefined, ref:string, region:Element|null, regionKey:string, published:boolean, overlay?:WeakRef<HTMLElement>, opening?:boolean, takeChange?:()=>HTMLDetailsElement|undefined, reveal?:{node:WeakRef<HTMLInputElement>,until:number}, recheck?:boolean, trustedEdit?:{seen:boolean,signal:AbortSignal}, partial?:{line:string, end:number}, fields:Control[]}} Entry
    * @typedef {{session:string,ref:string,nav:WeakRef<HTMLElement>,table:WeakRef<HTMLTableElement>,rows:WeakSet<Element>,number:string,next:string}} Pager
-   * @typedef {{next:number, selections?:WeakMap<HTMLSelectElement,HTMLOptionElement|null>, views:Map<string, WeakMap<Element, Entry>>, pager?:Pager, upload?:{ticket:string,node:WeakRef<HTMLInputElement>,session:string,ref:string,changes:number,signal:AbortSignal}, click?:{session:string,ref:string,count:number,controller:AbortController}}} State */
+   * @typedef {{next:number, drafts?:WeakSet<EventTarget>, selections?:WeakMap<HTMLSelectElement,HTMLOptionElement|null>, views:Map<string, WeakMap<Element, Entry>>, pager?:Pager, upload?:{ticket:string,node:WeakRef<HTMLInputElement>,session:string,ref:string,changes:number,signal:AbortSignal}, click?:{session:string,ref:string,count:number,controller:AbortController}}} State */
   class PageError extends Error {}
   try {
     const { op, ref, session, value, match = "", offset = 0, limit = 4000 } = cmd;
@@ -403,14 +403,42 @@ export async function page(cmd) {
       }
     }
 
+    // Evidence belongs to the document, not a session or a published ref.
+    // Remember nodes, not their contents. Trusted input also covers a field
+    // populated and cleared entirely between inspections.
+    function watchEdits() {
+      const edited = new WeakSet();
+      document.addEventListener("input", event => {
+        if (event.isTrusted) edited.add(event.composedPath()[0]);
+      }, true);
+      return edited;
+    }
+    const drafts = state.drafts ??= watchEdits();
+    /** @param {HTMLElement} el */
+    function editorDraft(el) {
+      if (is(el,"textarea")) return el.readOnly ? el.value !== el.defaultValue : !!(el.value || el.defaultValue);
+      if (is(el,"input")) {
+        if (["button","hidden","reset","submit","image"].includes(el.type)) return false;
+        if (["checkbox","radio"].includes(el.type)) return el.checked !== el.defaultChecked;
+        if (el.type === "range" || el.type === "color" || (el.readOnly && el.type !== "file")) {
+          // Let Chrome compute the pristine value (including implicit range
+          // midpoints, step rounding and color normalization) off the page.
+          const pristine = document.createElement("input");
+          for (const name of ["min","max","step","multiple","alpha","colorspace","value","type"]) {
+            const attr = el.getAttribute(name);
+            if (attr !== null) pristine.setAttribute(name, attr);
+          }
+          return el.value !== pristine.value;
+        }
+        return !!(el.value || el.defaultValue);
+      }
+      return editingHost(el) && !!el.innerHTML;
+    }
     // Check even invisible editors and closed roots. Emptying prefilled text or
     // returning a script-initialized dropdown to its default is still an edit.
     /** @param {HTMLElement} el */
     function possibleDraft(el) {
-      if (el.matches("iframe,frame")) return true;
-      if (is(el,"textarea")) return !!(el.value || el.defaultValue);
-      if (is(el,"input") && !["button","hidden","reset","submit","image"].includes(el.type))
-        return ["checkbox","radio"].includes(el.type) ? el.checked !== el.defaultChecked : !!(el.value || el.defaultValue);
+      if (el.matches("iframe,frame") || drafts.has(el)) return true;
       if (is(el,"select")) {
         const single = !el.multiple && el.size <= 1;
         if (single && state.selections?.get(el) !== el.selectedOptions.item(0)) return true;
@@ -420,12 +448,13 @@ export async function page(cmd) {
           ? options.find(o => !o.disabled && !o.closest("optgroup[disabled]")) : undefined;
         return options.some(o => o.selected !== (o.defaultSelected || o === implicit));
       }
-      return el.isContentEditable && !!el.innerHTML;
+      return editorDraft(el);
     }
     let draftRisk = false;
     /** @param {HTMLElement} el */
     function guardElement(el) {
       if (op === "close") draftRisk ||= possibleDraft(el);
+      else if (!drafts.has(el) && editorDraft(el)) drafts.add(el);
       return el.shadowRoot ?? globalThis.chrome?.dom?.openOrClosedShadowRoot(el);
     }
     // Never issue refs into closed roots.

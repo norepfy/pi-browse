@@ -16,7 +16,7 @@ export const operations = {
   rows:  { kind: "inspect", requires: ["tab", "match"] },
   diff:  { kind: "inspect", requires: ["tab"] },
   activate: { kind: "tab", requires: ["tab"] },
-  close: { kind: "tab", requires: ["tab"] },
+  close: { kind: "write", requires: ["tab"] },
   shot:  { kind: "debug", requires: ["tab"] },
   trace: { kind: "debug", requires: ["tab"] },
   logs:  { kind: "debug", requires: ["tab"] },

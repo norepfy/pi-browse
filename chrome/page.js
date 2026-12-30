@@ -403,15 +403,37 @@ export async function page(cmd) {
       }
     }
 
-    // Closed roots are not readable targets. Detect a native modal there
-    // without traversing its text or issuing refs to any of its controls.
+    // Check even invisible editors and closed roots. Emptying prefilled text or
+    // returning a script-initialized dropdown to its default is still an edit.
     /** @param {HTMLElement} el */
-    const shadow = el => el.shadowRoot ?? globalThis.chrome?.dom?.openOrClosedShadowRoot(el);
+    function possibleDraft(el) {
+      if (el.matches("iframe,frame")) return true;
+      if (is(el,"textarea")) return !!(el.value || el.defaultValue);
+      if (is(el,"input") && !["button","hidden","reset","submit","image"].includes(el.type))
+        return ["checkbox","radio"].includes(el.type) ? el.checked !== el.defaultChecked : !!(el.value || el.defaultValue);
+      if (is(el,"select")) {
+        const single = !el.multiple && el.size <= 1;
+        if (single && state.selections?.get(el) !== el.selectedOptions.item(0)) return true;
+        const options = Array.from(el.options);
+        // Disabled selects still implicitly select the first enabled option.
+        const implicit = single && !options.some(o => o.defaultSelected)
+          ? options.find(o => !o.disabled && !o.closest("optgroup[disabled]")) : undefined;
+        return options.some(o => o.selected !== (o.defaultSelected || o === implicit));
+      }
+      return el.isContentEditable && !!el.innerHTML;
+    }
+    let draftRisk = false;
+    /** @param {HTMLElement} el */
+    function guardElement(el) {
+      if (op === "close") draftRisk ||= possibleDraft(el);
+      return el.shadowRoot ?? globalThis.chrome?.dom?.openOrClosedShadowRoot(el);
+    }
+    // Never issue refs into closed roots.
     /** @param {ShadowRoot} root @returns {boolean} */
     function opaqueModal(root) {
       if (root.querySelector("dialog:modal")) return true;
       for (const el of root.querySelectorAll("*")) {
-        const child = html(el) && shadow(el);
+        const child = html(el) && guardElement(el);
         if (child && opaqueModal(child)) return true;
       }
       return false;
@@ -429,7 +451,7 @@ export async function page(cmd) {
       function blocked(root) {
         for (const node of root.querySelectorAll("*")) {
           if (!html(node)) continue;
-          const nested = shadow(node);
+          const nested = guardElement(node);
           if (nested?.mode === "closed" && opaqueModal(nested)) covered = true;
           if (op !== "close" && is(node,"select") && !node.multiple && node.size <= 1) {
             // Markup defaults alone miss a script-prefilled selection later
@@ -490,7 +512,8 @@ export async function page(cmd) {
       return {error:"Trusted click not confirmed. Effect unknown; inspect with see, do not replay."};
     }
 
-    if (op === "close" || op === "eval") return {text:"No visible verification prompt."};
+    if (op === "close") return {text:"", safeToClose:!draftRisk && !!globalThis.chrome?.dom?.openOrClosedShadowRoot};
+    if (op === "eval") return {text:"No visible verification prompt."};
     const waitingControl = op === "wait" && value === "control";
     /** @type {HTMLDetailsElement|undefined} */
     let updated;

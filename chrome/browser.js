@@ -35,39 +35,6 @@ function trim(map, max) {
   }
 }
 
-// Refuse even prefilled fields when draft status is unclear.
-function safeToClose() {
-  /** @param {Document | ShadowRoot} root @returns {boolean} */
-  function empty(root) {
-    for (const el of root.querySelectorAll("*")) {
-      const shadow = el.shadowRoot ?? (el instanceof HTMLElement && chrome.dom.openOrClosedShadowRoot(el));
-      if (shadow && !empty(shadow)) return false;
-      if (el.matches("iframe,frame")) return false;
-      // Clearing prefilled text is also an unsaved edit.
-      if (el instanceof HTMLTextAreaElement && (el.value || el.defaultValue)) return false;
-      if (el instanceof HTMLInputElement && !["button","hidden","reset","submit","image"].includes(el.type) &&
-          (["checkbox","radio"].includes(el.type) ? el.checked !== el.defaultChecked : el.value || el.defaultValue)) return false;
-      if (el instanceof HTMLSelectElement) {
-        // A single-line dropdown without a selected attribute defaults to
-        // the first enabled option. :disabled also matches options in a
-        // disabled select, which still has an implicit selection.
-        // Read the first observation from page() in the same isolated
-        // document. A replaced or unobserved dropdown is not safe to close.
-        const doc = /** @type {Document & {[k:symbol]:{selections?:WeakMap<HTMLSelectElement,HTMLOptionElement|null>}}} */ (document);
-        if (!el.multiple && el.size <= 1 &&
-            doc[Symbol.for("pi-browse")]?.selections?.get(el) !== el.selectedOptions.item(0)) return false;
-        const options = Array.from(el.options);
-        const implicit = !el.multiple && el.size <= 1 && !options.some(o => o.defaultSelected)
-          ? options.find(o => !o.disabled && !o.closest("optgroup[disabled]")) : undefined;
-        if (options.some(o => o.selected !== (o.defaultSelected || o === implicit))) return false;
-      }
-      if (el instanceof HTMLElement && el.isContentEditable && el.innerHTML) return false;
-    }
-    return true;
-  }
-  return empty(document);
-}
-
 /** @param {string} before @param {string} after */
 function changes(before, after) {
   const a = before.split("\n"), b = after.split("\n");
@@ -249,9 +216,14 @@ export function createBrowser(api, reserved = () => false) {
     return (await api.tabs.query({})).filter(t => t.id == null || !reserved(t.id));
   }
 
+  /** @param {string} [match] */
+  async function matchingTabs(match) {
+    return (await visibleTabs()).filter(t => web(t.url) && matches(t.title + " " + t.url, match));
+  }
+
   /** @param {Command} cmd */
   async function list({ session, match, offset = 0, limit = 20 }) {
-    const all = (await visibleTabs()).filter(t => web(t.url) && matches(t.title + " " + t.url, match));
+    const all = await matchingTabs(match);
     const items = all.slice(offset, offset + Math.min(limit, 100));
     const lines = await Promise.all(items.map(async t => {
       const f = await frame(t);
@@ -352,7 +324,7 @@ export function createBrowser(api, reserved = () => false) {
     if (!h || h.session !== session) throw new Error(stale);
     const { id, documentId, url } = h;
     const epoch = connectionEpoch;
-    const write = kind === "write" || cmd.op === "close";
+    const write = kind === "write";
     const pause = () => {
       const block = restrictions.get(id);
       return block?.documentId === documentId
@@ -392,10 +364,6 @@ export function createBrowser(api, reserved = () => false) {
       return lines.join("\n");
     }
 
-    const owner = opened.get(id);
-    const owned = owner?.session === session && owner.documentId === documentId && owner.url === url;
-    if (cmd.op === "close" && !owned)
-      throw Error("Close only an unchanged document opened by this session.");
     const exclusive = write || kind === "debug" || kind === "tab";
     if (write) debug?.assertReady(id);
     if (write && debug?.owner(id) && debug.owner(id) !== tab) throw Error("Another session is tracing this tab.");
@@ -403,9 +371,11 @@ export function createBrowser(api, reserved = () => false) {
     if (busy.has(id) || (exclusive && h.inspecting > 0))
       throw new Error("Tab busy. Verify state with see before continuing.");
     if (write && h.needsCheck) throw Error("Previous action may have taken effect. Inspect the target or a complete unfiltered see before acting; do not repeat a submission.");
+    if (cmd.op === "close" && [...handles.values()].some(other => other.id === id && other.needsCheck))
+      throw Error("Another session has an unverified action on this tab; not closed.");
     const submission = ["click","press","drag","upload"].includes(cmd.op);
     if (exclusive) busy.add(id);
-    if (write) {
+    if (write && cmd.op !== "close") {
       // Page JS may mutate arbitrary controls, including this session's refs.
       if (cmd.op === "eval") {
         h.revision++;
@@ -437,19 +407,6 @@ export function createBrowser(api, reserved = () => false) {
         return "Active in its window.";
       }
       const target = {tabId:id,documentIds:[documentId]};
-      if (cmd.op === "close") {
-        const [gate] = await api.scripting.executeScript({
-          target, world:"ISOLATED", func:page, args:[{...cmd,expectedUrl:url}],
-        });
-        if (gate?.documentId !== documentId || !gate.result?.text) throw Error(gate?.result?.error || stale);
-        const [guard] = await api.scripting.executeScript({target,func:safeToClose});
-        if (guard?.documentId !== documentId || guard.result !== true)
-          throw Error("Possible draft or embedded page; not closed.");
-        await verify();
-        await api.tabs.remove(id);
-        if (await api.tabs.get(id).catch(()=>null)) throw Error("Close not confirmed; check tabs.");
-        return "Closed.";
-      }
       const query = JSON.stringify([cmd.match??"",cmd.offset??0,cmd.limit??4000]);
       const previous = h.snapshot;
       if (cmd.op === "diff" && previous?.query !== query)
@@ -486,7 +443,9 @@ export function createBrowser(api, reserved = () => false) {
           throw new Error(stale);
         }
         if (result.error) throw new Error(result.error);
-        if (typeof result.text !== "string") throw new Error(stale);
+        if (cmd.op === "close" && result.safeToClose !== true)
+          throw Error("Possible draft or embedded page; not closed.");
+        if (typeof result.text !== "string") throw Error(stale);
         if ("checked" in result) {
           complete = !!result.complete;
           stopped = !!result.stopped;
@@ -494,11 +453,27 @@ export function createBrowser(api, reserved = () => false) {
         }
         return result.text;
       };
+      if (cmd.op === "close") {
+        await inject();
+        // A filter narrows the inspected handle; it must never retarget a close.
+        if (cmd.match !== undefined) {
+          const candidates = await matchingTabs(cmd.match);
+          if (!cmd.match.trim() || candidates.length !== 1 || candidates[0].id !== id)
+            throw Error("Close needs exactly one matching tab and its inspected handle. Check tabs.");
+        }
+        await verify();
+        await api.tabs.remove(id);
+        const remaining = await api.tabs.query({}).catch(() => null);
+        if (!remaining || remaining.some(t => t.id === id)) throw Error("Close not confirmed; check tabs.");
+        return "Closed.";
+      }
       // Keep traffic available after uncertain dispatch. Only a fresh inspection
       // may re-enable actions; no automatic replay after lost acknowledgements.
       if (write) h.needsCheck = cmd.ref ?? "page";
       // Only the opener may wake a background page for a whole-page scroll.
       // Never change visibility for existing tabs, nested controls or traces.
+      const owner = opened.get(id);
+      const owned = owner?.session === session && owner.documentId === documentId && owner.url === url;
       const wake = cmd.op === "scroll" && cmd.ref === undefined && owned &&
         debug && !debug.owner(id) && await inject("scrollReady") === "hidden";
       const text = wake || kind === "debug" || cmd.trusted || cmd.op === "hover" || cmd.op === "drag" || cmd.op === "eval"

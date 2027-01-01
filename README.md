@@ -41,8 +41,9 @@ Requires Linux, macOS, or Windows, Node.js 22.19+, Chrome 120+, and Pi.
 - Keep Developer mode enabled and turn on Pi Browse in **only one** Chrome profile. Chrome may show a debugging banner during screenshots or inspection.
 - Browse compares the full URL currently open or loading, including the query string and fragment. A redirect can change the URL. Ask for a separate tab when you need a clean copy.
 - Work tabs stay open unless you ask Pi to close one. You can name an existing tab by title or URL. If several match, specify which one. Browse rechecks the inspected page and refuses to close it if it detects a possible draft or embedded page.
+- If you take over a tab Browse is using (activating, highlighting, moving, detaching, pinning, grouping, or splitting it), Browse immediately stops operating on its existing handle and retires background ownership. Re-inspect it through `tabs` and `see` if you want Pi to continue working on it as a regular tab.
 - Browse won't reload a discarded tab or a failed page. You can wake the original tab in Chrome or ask for a new one. Stopping a slow load doesn't prevent you from continuing a usable draft.
-- Background request failures appear in `net` without locking the tab. After submitting, inspect the result before acting again; nearby request failures are evidence, not proof of what happened. Main-document HTTP 403/429 responses and visible verification controls still stop edits.
+- Background request failures appear in `net` without locking the tab. Check the outcome before repeating an action on the same control; nearby request failures are evidence, not proof of what happened. Visible verification controls are reported without blocking unrelated actions. Main-document HTTP 403/429 responses still stop edits.
 - Put files to upload in `~/.local/share/pi-browse/uploads/` (`%LOCALAPPDATA%\pi-browse\uploads\` on Windows) and give Pi the filename. Regular files only, up to 700 KiB (no symlinks).
 - No receipt after submit? Inspect the page first instead of clicking again. Handle CAPTCHAs and rate limits manually.
 

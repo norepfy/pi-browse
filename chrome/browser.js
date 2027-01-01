@@ -6,7 +6,7 @@ const stale = "Tab/document changed or unavailable. Run tabs, then see. Verify s
 /** @typedef {import("./protocol.js").Command} Command
  * @typedef {chrome.webNavigation.WebNavigationTransitionCallbackDetails} Commit
  * @typedef {{url:string, documentId:string}} DocumentRef
- * @typedef {{id?:number, url:string, tabs:Map<number, "started" | DocumentRef | null>}} Opening
+ * @typedef {{id?:number, url:string, active:boolean, taken:Set<number>, tabs:Map<number, "started" | DocumentRef | null>}} Opening
  * @typedef {{id:number, session:string, url:string, documentId:string, revision:number,
  *   routed?:boolean, needsCheck?:string, snapshot?:{query:string,text:string,rows:boolean}, inspecting:number, since?:number, action?:number}} Handle
  * @typedef {{documentId:string, pending:Map<string, number>, droppedThrough:number,
@@ -76,6 +76,8 @@ export function createBrowser(api, reserved = () => false) {
   const opened = new Map();
   /** @type {Set<Opening>} */
   const opening = new Set();
+  /** @type {Set<number>} */
+  const activating = new Set();
 
   // Events may precede tabs.create's reply. Only one matching start followed
   // by one main-frame commit proves ownership; null is terminal for this open.
@@ -107,9 +109,30 @@ export function createBrowser(api, reserved = () => false) {
     void debug?.release(id);
   }
   /** @param {number} id */
+  function takeover(id) {
+    if (activating.has(id)) return;
+    for (const pending of opening) {
+      if (!pending.active && (pending.id == null || pending.id === id)) {
+        pending.taken.add(id);
+        pending.tabs.set(id, null);
+      }
+    }
+    if (opened.has(id) || [...handles.values()].some(h => h.id === id)) invalidate(id);
+  }
+  /** @param {number} id */
   function removed(id) { invalidate(id); restrictions.delete(id); }
   api.tabs.onRemoved.addListener(removed);
   api.tabs.onReplaced.addListener((_, old) => removed(old));
+  api.tabs.onActivated?.addListener(info => takeover(info.tabId));
+  api.tabs.onHighlighted?.addListener(info => {
+    for (const id of info.tabIds ?? []) takeover(id);
+  });
+  api.tabs.onDetached?.addListener(id => takeover(id));
+  api.tabs.onMoved?.addListener(id => takeover(id));
+  api.tabs.onUpdated?.addListener((id, change) => {
+    if (change && (change.pinned !== undefined || change.groupId != null || change.splitViewId != null))
+      takeover(id);
+  });
   const nav = api.webNavigation;
   /** @param {{frameId:number, tabId:number}} e */
   const onRoute = e => { if (e.frameId === 0) invalidate(e.tabId, "route"); };
@@ -164,6 +187,7 @@ export function createBrowser(api, reserved = () => false) {
   const loading = "Already opening. Check tabs when ready.";
   const sleeping = "Tab unloaded. Wake it manually in Chrome or open with fresh:true for a new tab.";
   const failed = "Navigation failed. Check the page in Chrome or open with fresh:true for a new tab.";
+  const takenOver = "Tab taken over by user. Stopped; no handle issued. Check tabs before continuing.";
 
   // Chrome can report a complete, active frame at the requested URL even
   // for its own error page. Never bind it or wake a discarded tab to probe it.
@@ -243,7 +267,7 @@ export function createBrowser(api, reserved = () => false) {
     // Reserve before querying: two concurrent opens can both see an empty list.
     if (!fresh && [...opening].some(o => o.url === href)) return loading;
     /** @type {Opening} */
-    const pending = {url:href, tabs:new Map()};
+    const pending = {url:href, active, taken:new Set(), tabs:new Map()};
     opening.add(pending);
     try {
       if (!fresh) {
@@ -259,20 +283,23 @@ export function createBrowser(api, reserved = () => false) {
             if (frames.includes(failed)) return failed;
             throw Error(stale);
           }
-          const keys = settled.slice(0, 10).map(f => bind(session, f));
-          const more = settled.length > keys.length ? " (more in tabs)" : "";
-          return `Already open. Use see with ${keys.join(", ")}${more}, or open with fresh:true for a new tab.`;
+          const reusable = settled.filter(f => !pending.taken.has(f.id));
+          if (!reusable.length) throw new Error(takenOver);
+          const keys = reusable.slice(0, 10).map(f => bind(session, f));
+          const more = reusable.length > keys.length ? " (more in tabs)" : "";
+          return `Already open. Use see with ${keys.join(", ")}${more} to inspect without changing it, or open with fresh:true for a separate background tab.`;
         }
       }
       const { id } = await api.tabs.create({ url: value, active });
       if (id == null) throw new Error(stale);
       pending.id = id;
-      const f = await waitForOpen(id);
+      const f = await waitForOpen(id, pending);
+      if (pending.taken.has(id)) throw new Error(takenOver);
       if (typeof f === "string") return `Created tab ${id}. ${f}`;
       // A committed document can outlive the readiness deadline. Never infer
       // ownership later from a matching URL, even for the creating session.
       const doc = pending.tabs.get(id);
-      if (f && opening.has(pending) && doc && doc !== "started" && doc.documentId === f.documentId && doc.url === f.url)
+      if (!active && f && opening.has(pending) && doc && doc !== "started" && doc.documentId === f.documentId && doc.url === f.url)
         opened.set(id, {session, ...doc});
       if (!f?.ready) throw new Error(`Created tab ${id}, page not ready. Check tabs; do not open again.`);
       const key = bind(session, f);
@@ -282,13 +309,16 @@ export function createBrowser(api, reserved = () => false) {
     }
   }
 
-  /** @param {number} id */
-  async function waitForOpen(id) {
+  /** @param {number} id @param {Opening} pending */
+  async function waitForOpen(id, pending) {
     for (let n = 0; ; n++) {
+      if (pending.taken.has(id)) throw new Error(takenOver);
       const t = await api.tabs.get(id).catch(() => null);
+      if (pending.taken.has(id)) throw new Error(takenOver);
       if (!t) throw new Error(stale);
       const expired = n === 60;
       const f = await frame(t, !expired);
+      if (pending.taken.has(id)) throw new Error(takenOver);
       if (f !== stale && f !== loading) return f;
       if (expired) return null;
       await new Promise(resolve => setTimeout(resolve, 100));
@@ -370,8 +400,10 @@ export function createBrowser(api, reserved = () => false) {
     if (write && h.since === undefined) throw new Error("Use see again before acting (new target or another session acted).");
     if (busy.has(id) || (exclusive && h.inspecting > 0))
       throw new Error("Tab busy. Verify state with see before continuing.");
-    if (write && h.needsCheck) throw Error("Previous action may have taken effect. Inspect the target or a complete unfiltered see before acting; do not repeat a submission.");
-    if (cmd.op === "close" && [...handles.values()].some(other => other.id === id && other.needsCheck))
+    // An unobserved target can disappear entirely. It must not lock unrelated controls.
+    if (write && h.needsCheck === (cmd.ref ?? "page") && cmd.op !== "scroll")
+      throw Error("Previous action may have taken effect. Inspect this target before repeating it.");
+    if (cmd.op === "close" && [...handles.values()].some(other => other !== h && other.id === id && other.needsCheck))
       throw Error("Another session has an unverified action on this tab; not closed.");
     const submission = ["click","press","drag","upload"].includes(cmd.op);
     if (exclusive) busy.add(id);
@@ -401,7 +433,16 @@ export function createBrowser(api, reserved = () => false) {
     }
     try {
       if (cmd.op === "activate") {
-        const t = await api.tabs.update(id,{active:true});
+        // Explicit activation moves the tab to the foreground; retire background
+        // temp ownership without treating our own call as user takeover.
+        opened.delete(id);
+        activating.add(id);
+        let t;
+        try {
+          t = await api.tabs.update(id,{active:true});
+        } finally {
+          activating.delete(id);
+        }
         await verify();
         if (!t?.active) throw Error("Tab activation not confirmed.");
         return "Active in its window.";
@@ -495,7 +536,7 @@ export function createBrowser(api, reserved = () => false) {
         if (stopped) return text;
         if (pause()) return pause() + "\n" + view;
         const evidence = cmd.op === "near" || checkRef ? actionTraffic() : "";
-        return view + evidence + (h.needsCheck ? "\nPrevious target not inspected; writes remain paused." : "");
+        return view + evidence + (h.needsCheck ? "\nPrevious target not inspected; repeat on that target paused." : "");
       }
       return text;
     } finally {
@@ -514,6 +555,7 @@ export function createBrowser(api, reserved = () => false) {
     for (const id of new Set([...handles.values()].map(h=>h.id))) invalidate(id);
     opening.clear();
     opened.clear();
+    activating.clear();
     watches.clear();
   }});
 }

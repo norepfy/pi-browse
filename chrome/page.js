@@ -468,16 +468,19 @@ export async function page(cmd) {
       return false;
     }
     let covered = false;
-    // Refresh modal boundaries and return whether verification UI is present.
-    // Check again between events: site handlers can change both synchronously.
+    // Visible controls are observations, not evidence of an HTTP access restriction.
+    const signals = new Set();
+    /** @param {string} text */
+    const report = text => signals.size ? text + "\nVisible: " + [...signals].join(", ") + "." : text;
     function scanGuards() {
+      signals.clear();
       modals.clear();
       // An existing tab may have loaded before network observation started.
       // Headings and alerts are page content, not HTTP status codes.
       const navigation = /** @type {PerformanceNavigationTiming | undefined} */ (performance.getEntriesByType("navigation")[0]);
       if (navigation?.responseStatus === 403 || navigation?.responseStatus === 429) return true;
-      /** @param {Document|ShadowRoot} root @returns {boolean} */
-      function blocked(root) {
+      /** @param {Document|ShadowRoot} root */
+      function visit(root) {
         for (const node of root.querySelectorAll("*")) {
           if (!html(node)) continue;
           const nested = guardElement(node);
@@ -495,7 +498,7 @@ export async function page(cmd) {
             stack.push(node);
             modals.set(doc,stack);
           }
-          if (node.shadowRoot && blocked(node.shadowRoot)) return true;
+          if (node.shadowRoot) visit(node.shadowRoot);
           if (!visible(node)) continue;
           if (is(node,"iframe")) {
             // A frame's title is descriptive, not proof of verification.
@@ -507,17 +510,18 @@ export async function page(cmd) {
               (src.hostname === "challenges.cloudflare.com" && src.pathname.startsWith("/cdn-cgi/challenge-platform/")) ||
               (src.hostname === "newassets.hcaptcha.com" && src.pathname.startsWith("/captcha/") &&
                 ["checkbox", "challenge"].includes(new URLSearchParams(src.hash.slice(1)).get("frame") ?? ""))
-            )) return true;
-            if (node.contentDocument && blocked(node.contentDocument)) return true;
+            )) signals.add("verification frame");
+            if (node.contentDocument) visit(node.contentDocument);
           }
-          if (node.matches('input[autocomplete="one-time-code"]') ||
-              (node.getAttribute("data-sitekey")?.trim() && node.getAttribute("data-size") !== "invisible")) return true;
+          if (node.matches('input[autocomplete="one-time-code"]')) signals.add("one-time-code input");
+          if (node.getAttribute("data-sitekey")?.trim() && node.getAttribute("data-size") !== "invisible")
+            signals.add("data-sitekey element");
         }
-        return false;
       }
-      return blocked(document);
+      visit(document);
+      return false;
     }
-    const halt = "STOP: possible access restriction or verification. Leave the page intact; ask the user to check it. Do not retry.";
+    const halt = "STOP: HTTP 403/429 on the main document. Leave the page intact; ask the user to check access. Do not retry.";
     const confirm = cmd.phase === "confirm";
     const blocked = scanGuards();
     if (covered && !confirm) return {error:"Inaccessible modal; close it manually before continuing."};
@@ -526,7 +530,7 @@ export async function page(cmd) {
     /** @param {string} text */
     function afterInput(text) {
       const stopped = confirm ? blocked : scanGuards();
-      return {text: stopped ? text + "\n" + halt : text};
+      return {text: stopped ? text + "\n" + halt : report(text)};
     }
 
     // The target may have disappeared in its click handler. Retain only a
@@ -536,13 +540,13 @@ export async function page(cmd) {
       if (receipt && receipt.session === session && receipt.ref === ref) {
         receipt.controller.abort();
         delete state.click;
-        if (receipt.count === 1) return {text:"Trusted click observed; effect unknown. Verify with see."};
+        if (receipt.count === 1) return {text:report("Trusted click observed; effect unknown. Verify with see.")};
       }
       return {error:"Trusted click not confirmed. Effect unknown; inspect with see, do not replay."};
     }
 
     if (op === "close") return {text:"", safeToClose:!draftRisk && !!globalThis.chrome?.dom?.openOrClosedShadowRoot};
-    if (op === "eval") return {text:"No visible verification prompt."};
+    if (op === "eval") return {text:""};
     const waitingControl = op === "wait" && value === "control";
     /** @type {HTMLDetailsElement|undefined} */
     let updated;
@@ -904,7 +908,7 @@ export async function page(cmd) {
         delete state.pager;
         if (!stopped && complete && newRow && currentPage(pager)) checked = true;
       }
-      return { text: stopped ? halt + "\n" + slice : slice, checked, stopped, complete };
+      return { text: stopped ? halt + "\n" + slice : report(slice), checked, stopped, complete };
     }
     if (op === "wait") {
       const delay = cmd.match === undefined ? Number(value) : 0;
@@ -916,13 +920,13 @@ export async function page(cmd) {
         if (scanGuards()) return {error:halt};
         const remaining = until - performance.now();
         if (remaining <= 0) {
-          if (delay) return { text: `Waited ${delay} ms.` };
+          if (delay) return { text: report(`Waited ${delay} ms.`) };
           break;
         }
         if (!delay) {
           const text = snapshot();
-          if (controlFound) return { text: "Visible enabled control found." };
-          if (text) return { text: "Text found." };
+          if (controlFound) return { text: report("Visible enabled control found.") };
+          if (text) return { text: report("Text found.") };
         }
         await sleep(Math.min(250, Math.ceil(remaining)));
       }
@@ -962,12 +966,12 @@ export async function page(cmd) {
       const moved = scroller.scrollTop-before;
       const visibility = scroller.ownerDocument.hidden ? " Hidden tab; lazy loading may need activate(tab)." : "";
       const receipt = "Scrolled " + moved + "px; verify loaded content." + visibility;
-      if (!animate || visibility || !samePage()) return {text:receipt};
+      if (!animate || visibility || !samePage()) return {text:report(receipt)};
       if (scanGuards()) return {text:receipt + "\n" + halt};
       // Include newly crossed rows even if the final viewport overshot them.
       viewportTop = Math.min(0,innerHeight-moved);
       const excerpt = snapshot().slice(0,Math.min(cmd.limit ?? 1000,20000));
-      return {text:excerpt ? receipt + "\n" + excerpt : receipt};
+      return {text:report(excerpt ? receipt + "\n" + excerpt : receipt)};
     }
     if (op === "scroll" && ref === undefined) return scroll();
 
